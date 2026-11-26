@@ -12,10 +12,10 @@ const ROUGHNESS = 0.45;
 
 // Modes d'affichage de la barre supérieure.
 const VIEWS = [
-  { id: 'render', label: 'Rendu Final' },
+  { id: 'render', label: 'Résultat' },
   { id: 'original', label: 'Original' },
-  { id: 'depth', label: 'Depth Map' },
-  { id: 'normal', label: 'Normal Map' },
+  { id: 'depth', label: 'Profondeur' },
+  { id: 'normal', label: 'Relief' },
 ];
 const DEBUG_OF = { render: 0, depth: 1, normal: 2 };
 
@@ -285,7 +285,7 @@ export default function App() {
           </div>
           <div>
             <h1 className="text-sm font-semibold">Relight Studio</h1>
-            <p className="text-[11px] text-neutral-500">Rééclairage 3D en temps réel</p>
+            <p className="text-[11px] text-neutral-500">Changez la lumière d’une photo</p>
           </div>
         </div>
 
@@ -310,7 +310,7 @@ export default function App() {
             disabled={!hasImage}
             className="rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 px-4 py-2 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-40"
           >
-            Exporter
+            Télécharger
           </button>
         </div>
       </header>
@@ -338,7 +338,7 @@ export default function App() {
             <p className="text-sm text-neutral-200">
               {hasImage ? 'Changer d’image' : 'Glissez-déposez votre image'}
             </p>
-            <p className="mt-1 text-xs text-neutral-500">ou cliquez pour parcourir · Ctrl + V</p>
+            <p className="mt-1 text-xs text-neutral-500">ou cliquez pour parcourir · Ctrl + V pour coller</p>
             {status.kind === 'error' && <p className="mt-3 text-xs text-red-400">{error}</p>}
           </label>
 
@@ -362,7 +362,7 @@ export default function App() {
 
           <div className={`${PANEL} text-xs leading-relaxed text-neutral-400`}>
             <p className="mb-1 font-medium text-neutral-200">Astuce</p>
-            Passez sur « Normal Map » pour vérifier le relief, puis revenez au rendu final.
+            Passez sur « Relief » pour vérifier les volumes, puis revenez à « Résultat ».
           </div>
         </aside>
 
@@ -370,8 +370,23 @@ export default function App() {
         <section className="flex min-h-[70vh] flex-col items-center justify-center gap-3">
           <div className="relative w-full max-w-4xl rounded-2xl border border-white/5 bg-neutral-900/40 p-3 shadow-2xl">
             {!source && (
-              <div className="flex aspect-[4/3] items-center justify-center text-sm text-neutral-500">
-                Importez une image pour commencer
+              <div className="flex aspect-[4/3] flex-col items-center justify-center gap-6 px-6 text-center">
+                <p className="max-w-md text-base text-neutral-200">
+                  Ajoutez une photo, choisissez une ambiance, puis déplacez la lumière directement sur l’image.
+                </p>
+                <ol className="grid w-full max-w-xl gap-3 text-left sm:grid-cols-3">
+                  {[
+                    ['1', 'Importez', 'Une photo de portrait ou de personnage fonctionne le mieux.'],
+                    ['2', 'Choisissez', 'Une ambiance complète en un clic : néon, coucher de soleil…'],
+                    ['3', 'Déplacez', 'Glissez le point lumineux sur la photo pour changer le relief.'],
+                  ].map(([n, title, text]) => (
+                    <li key={n} className="rounded-xl border border-white/5 bg-white/[0.03] p-3">
+                      <span className="mb-2 flex h-6 w-6 items-center justify-center rounded-full bg-violet-600 text-xs font-semibold text-white">{n}</span>
+                      <span className="block text-sm font-medium text-neutral-100">{title}</span>
+                      <span className="block text-[11px] leading-snug text-neutral-500">{text}</span>
+                    </li>
+                  ))}
+                </ol>
               </div>
             )}
 
@@ -430,7 +445,7 @@ export default function App() {
                   >
                     {isSel && (
                       <span className="pointer-events-none absolute left-7 top-1/2 -translate-y-1/2 whitespace-nowrap rounded-md bg-black/70 px-2 py-0.5 text-[10px] text-white">
-                        Z : {l.z.toFixed(2)}
+                        Profondeur : {Math.round(l.z * 100)} %
                       </span>
                     )}
                   </button>

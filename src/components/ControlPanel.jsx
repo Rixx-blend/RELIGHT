@@ -202,8 +202,8 @@ function LightsStep({ lights, setLights, selectedId, setSelectedId }) {
           <Slider label="Zone éclairée" hint="Étendue de la lumière autour du point." value={selected.radius}
             min={0.05} max={2} step={0.01} format={twoDec}
             onChange={(v) => updateLight(selected.id, { radius: v })} />
-          <Slider label="Distance" hint="Plus à droite = lumière derrière le sujet (contre-jour)." value={selected.z}
-            min={0} max={1} step={0.01} format={twoDec}
+          <Slider label="Profondeur de la lumière" hint="Place la lumière devant ou derrière le sujet." value={selected.z}
+            min={0} max={1} step={0.01} format={pct}
             onChange={(v) => updateLight(selected.id, { z: v })} />
         </div>
       )}
@@ -222,7 +222,7 @@ function FinishStep({
         <p className="text-xs font-medium text-neutral-300">Relief</p>
         <Slider label="Volume du relief" hint="Accentue les formes du visage et du corps."
           value={normalStrength} min={0.5} max={8} step={0.05} format={twoDec} onChange={setNormalStrength} />
-        <Slider label="Détails fins" hint="Pores, cheveux, plis de tissu."
+        <Slider label="Détails fins" hint="Accentue la texture : cheveux, plis de tissu."
           value={detailStrength} min={0} max={1} step={0.01} format={twoDec} onChange={setDetailStrength} />
         <Slider label="Profondeur" hint="Écart entre le premier plan et l'arrière-plan."
           value={depthScale} min={0} max={0.5} step={0.005} format={(v) => v.toFixed(3)} onChange={setDepthScale} />
@@ -230,11 +230,11 @@ function FinishStep({
 
       <div className="space-y-4 border-t border-white/5 pt-4">
         <p className="text-xs font-medium text-neutral-300">Rendu</p>
-        <Slider label="Gommer l'éclairage d'origine" hint="Retire les ombres de la photo de départ."
+        <Slider label="Atténuer la lumière d'origine" hint="Efface les ombres déjà présentes sur la photo."
           value={delight} min={0} max={1} step={0.01} format={pct} onChange={setDelight} />
         <Slider label="Ombre portée" hint="Ombre projetée sur le fond par le sujet."
           value={shadow} min={0} max={1} step={0.01} format={pct} onChange={setShadow} />
-        <Slider label="Peau translucide" hint="Chaleur douce sur les zones éclairées de côté."
+        <Slider label="Douceur de la peau" hint="Adoucit les zones éclairées de côté."
           value={sss} min={0} max={1} step={0.01} format={pct} onChange={setSss} />
         <Slider label="Reflets" hint="Brillance sur la peau et les surfaces lisses."
           value={specular} min={0} max={1} step={0.01} format={pct} onChange={setSpecular} />
@@ -262,7 +262,7 @@ export default function ControlPanel(props) {
         <LightsStep {...props} />
       </Step>
 
-      <Step n="3" title="Finitions" summary="Relief et rendu"
+      <Step n="3" title="Retouches" summary="Relief et rendu"
         open={open === 'finish'} onToggle={() => toggle('finish')}>
         <FinishStep {...props} />
       </Step>
