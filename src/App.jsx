@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { Relighter } from './lib/renderer.js';
 import ControlPanel from './components/ControlPanel.jsx';
 import VoxelLoader from './components/VoxelLoader.jsx';
+// Vue 3D chargée seulement quand on l'ouvre (Three.js est lourd).
+const LightScene3D = lazy(() => import('./components/LightScene3D.jsx'));
 
 // Taille maximale de texture côté sécurité (même si la carte graphique annonce plus).
 const SAFE_MAX_SIDE = 4096;
@@ -85,6 +87,8 @@ export default function App() {
   const [view, setView] = useState('render');
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [rightTab, setRightTab] = useState('lights');
+  const [previewSources, setPreviewSources] = useState(null); // { image, depth } réduits, pour la vue 3D
+  const [show3d, setShow3d] = useState(false);
 
   const [ambient, setAmbient] = useState({ color: '#ffffff', intensity: 0.35 });
   const [lights, setLights] = useState(INITIAL_LIGHTS);
@@ -180,6 +184,7 @@ export default function App() {
       const previewImage = fitCanvas(imageCanvas, PREVIEW_MAX_SIDE);
       const previewDepth = fitCanvas(depthCanvas, PREVIEW_MAX_SIDE);
       relighterRef.current.setSources(previewImage, previewDepth);
+      setPreviewSources({ image: previewImage, depth: previewDepth });
       setStatus({ kind: 'ready' });
       // Explosion des voxels et révélation du rendu, au même instant.
       setRevealed(true);
@@ -483,6 +488,39 @@ export default function App() {
               Mode : {VIEWS.find((v) => v.id === view)?.label}
               {holdOriginal ? ' (maintien)' : ''} · {lights.length} projecteur{lights.length > 1 ? 's' : ''}
             </p>
+          )}
+
+          {hasImage && (
+            <div className="flex w-full max-w-4xl flex-col gap-2">
+              <button
+                onClick={() => setShow3d((v) => !v)}
+                aria-expanded={show3d}
+                className="self-center rounded-lg border border-white/10 px-3 py-1.5 text-xs text-neutral-300 transition hover:bg-white/5"
+              >
+                {show3d ? 'Masquer la vue 3D' : 'Placer les lumières en 3D'}
+              </button>
+              {show3d && previewSources && (
+                <div className="h-[380px] w-full overflow-hidden rounded-2xl border border-white/5 bg-neutral-900/40">
+                  <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-neutral-500">Chargement de la vue 3D…</div>}>
+                    <LightScene3D
+                      image={previewSources.image}
+                      depth={previewSources.depth}
+                      aspect={source.width / source.height}
+                      depthScale={depthScale}
+                      lights={lights}
+                      setLights={setLights}
+                      selectedId={selectedId}
+                      setSelectedId={setSelectedId}
+                    />
+                  </Suspense>
+                </div>
+              )}
+              {show3d && (
+                <p className="text-center text-[11px] text-neutral-500">
+                  Glisser : déplacer la lumière · Maj + glisser : la monter ou la descendre · Fond : tourner la vue
+                </p>
+              )}
+            </div>
           )}
         </section>
 
