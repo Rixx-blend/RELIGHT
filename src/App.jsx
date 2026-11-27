@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { flushSync } from 'react-dom';
-import { estimateDepth } from './lib/depth.js';
 import { Relighter } from './lib/renderer.js';
 import ControlPanel from './components/ControlPanel.jsx';
 import VoxelLoader from './components/VoxelLoader.jsx';
 
 // Taille maximale de texture côté sécurité (même si la carte graphique annonce plus).
 const SAFE_MAX_SIDE = 4096;
+// Résolution de l'aperçu à l'écran : le rendu temps réel reste fluide, l'export garde la pleine taille.
+const PREVIEW_MAX_SIDE = 1600;
 // Rugosité fixe de la peau/tissu (non exposée dans l'UI).
 const ROUGHNESS = 0.45;
 
@@ -47,6 +48,22 @@ function imageToCanvas(img) {
   return c;
 }
 
+/** Paramètres de rendu WebGL, à partir de l'état de l'interface. */
+const renderParams = (s) => ({
+  ambient: { color: hexToRgb(s.ambient.color), intensity: s.ambient.intensity },
+  lights: s.lights.map((l) => ({ ...l, color: hexToRgb(l.color) })),
+  depthScale: s.depthScale,
+  normalStrength: s.normalStrength,
+  detailStrength: s.detailStrength,
+  delight: s.delight,
+  shadow: s.shadow,
+  sss: s.sss,
+  specular: s.specular,
+  roughness: ROUGHNESS,
+  bgExposure: s.bgExposure,
+  debug: s.debug,
+});
+
 const KBD = 'rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-neutral-200';
 const PANEL = 'rounded-2xl border border-white/5 bg-neutral-900/60 p-4';
 
@@ -57,6 +74,7 @@ export default function App() {
   const rafRef = useRef(0);
   const dragIdRef = useRef(null);
   const loaderRef = useRef(null);
+  const fullSourcesRef = useRef(null); // { image, depth } à pleine résolution, pour l'export
 
   const [source, setSource] = useState(null); // { url, name, img, width, height }
   const [status, setStatus] = useState({ kind: 'idle' }); // idle | loading | ready | error
@@ -103,20 +121,10 @@ export default function App() {
   const drawFrame = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
-      relighterRef.current?.render({
-        ambient: { color: hexToRgb(ambient.color), intensity: ambient.intensity },
-        lights: lights.map((l) => ({ ...l, color: hexToRgb(l.color) })),
-        depthScale,
-        normalStrength,
-        detailStrength,
-        delight,
-        shadow,
-        sss,
-        specular,
-        roughness: ROUGHNESS,
-        bgExposure,
-        debug,
-      });
+      relighterRef.current?.render(renderParams({
+        ambient, lights, depthScale, normalStrength, detailStrength,
+        delight, shadow, sss, specular, bgExposure, debug,
+      }));
     });
   }, [ambient, lights, depthScale, normalStrength, detailStrength,
       delight, shadow, sss, specular, bgExposure, debug]);
@@ -151,6 +159,8 @@ export default function App() {
       flushSync(() => setSource({ url, name: file.name, img, width: img.naturalWidth, height: img.naturalHeight }));
       loaderRef.current?.start(img);
 
+      // Chargé à la demande : le modèle et son runtime ne pèsent plus sur le premier affichage.
+      const { estimateDepth } = await import('./lib/depth.js');
       const depth = await estimateDepth(img, (p) => {
         if (p.status === 'progress' && typeof p.progress === 'number') {
           setDownloadPct(p.progress / 100);
@@ -165,7 +175,11 @@ export default function App() {
       const imageCanvas = fitCanvas(imageToCanvas(img), maxSide);
       const depthCanvas = fitCanvas(depth, maxSide);
 
-      relighterRef.current.setSources(imageCanvas, depthCanvas);
+      // Export à pleine taille, et aperçu réduit pour que le rendu reste fluide pendant les réglages.
+      fullSourcesRef.current = { image: imageCanvas, depth: depthCanvas };
+      const previewImage = fitCanvas(imageCanvas, PREVIEW_MAX_SIDE);
+      const previewDepth = fitCanvas(depthCanvas, PREVIEW_MAX_SIDE);
+      relighterRef.current.setSources(previewImage, previewDepth);
       setStatus({ kind: 'ready' });
       // Explosion des voxels et révélation du rendu, au même instant.
       setRevealed(true);
@@ -255,17 +269,27 @@ export default function App() {
   };
 
   const exportHd = async () => {
-    const r = relighterRef.current;
-    if (!r || !hasImage) return;
-    drawFrame();
-    await new Promise((res) => requestAnimationFrame(res));
-    const blob = await r.toBlob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    const base = source?.name?.replace(/\.[^.]+$/, '') ?? 'image';
-    a.download = `${base}-relight.png`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const full = fullSourcesRef.current;
+    if (!hasImage || !full) return;
+    // Rendu hors écran à la taille d'origine, sans toucher à l'aperçu affiché.
+    const canvas = document.createElement('canvas');
+    const r = new Relighter(canvas);
+    try {
+      r.setSources(full.image, full.depth);
+      r.render(renderParams({
+        ambient, lights, depthScale, normalStrength, detailStrength,
+        delight, shadow, sss, specular, bgExposure, debug,
+      }));
+      const blob = await r.toBlob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      const base = source?.name?.replace(/\.[^.]+$/, '') ?? 'image';
+      a.download = `${base}-relight.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } finally {
+      r.dispose();
+    }
   };
 
   const aspect = useMemo(() => (source ? `${source.width} / ${source.height}` : '4 / 3'), [source]);
@@ -402,7 +426,7 @@ export default function App() {
               >
                 {/* Aperçu de l'image : assombri (20 %) et flouté pendant le calcul */}
                 <img
-                  src={source.url}
+                  src={source?.url}
                   alt=""
                   draggable={false}
                   className={`absolute inset-0 h-full w-full rounded-xl object-contain transition-all duration-500 ${
@@ -423,7 +447,7 @@ export default function App() {
                 <VoxelLoader ref={loaderRef} label={loaderLabel} />
 
                 {showOriginal && (
-                  <img src={source.url} alt="Original" className="absolute inset-0 h-full w-full rounded-xl object-contain" />
+                  <img src={source?.url} alt="Original" className="absolute inset-0 h-full w-full rounded-xl object-contain" />
                 )}
 
                 {revealed && !showOriginal && lights.map((l, i) => {
