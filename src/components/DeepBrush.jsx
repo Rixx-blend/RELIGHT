@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-// Mode « Deep Brush » : peinture, motifs déformés par le relief et lumière directionnelle,
-// le tout calculé dans le navigateur (Canvas 2D, sans API ni modèle externe).
+// Mode « Deep Brush » : peinture, motifs, lumière, texte et images plaqués selon le relief.
+// Tout est calculé dans le navigateur (Canvas 2D), sans API ni modèle externe.
 
-const MAX_SIDE = 960; // résolution de travail : garde le rendu fluide au pinceau
+const MAX_SIDE = 960; // résolution de travail : garde le rendu fluide
 const UNDO_LIMIT = 15;
+const TEX_MAX = 1024; // taille max des textures plaquées
 
 const TOOLS = [
-  { id: 'paint', label: 'Peinture', hint: 'La couleur suit les ombres de la photo.' },
-  { id: 'warp', label: 'Motif / Texte', hint: 'Le tampon se courbe selon le relief.' },
+  { id: 'paint', label: 'Peinture', hint: 'La couleur suit les ombres et s’assombrit dans les creux.' },
+  { id: 'warp', label: 'Motif (tampon)', hint: 'Le tampon se courbe selon le relief.' },
   { id: 'light', label: 'Lumière', hint: 'La lumière n’éclaire que les faces tournées vers elle.' },
-  { id: 'exclude', label: 'Premier plan', hint: 'Cliquez un sujet pour le protéger (Maj + clic : retirer).' },
+  { id: 'decal', label: 'Texte / image', hint: 'Glissez les coins pour suivre la perspective. Glissez à l’intérieur pour déplacer.' },
+  { id: 'maskbrush', label: 'Pinceau de masque', hint: 'Peignez les zones à protéger (ciel, fenêtre). Mode « Retirer » pour lever une protection.' },
+  { id: 'exclude', label: 'Premier plan (couleur)', hint: 'Cliquez un sujet d’une couleur proche pour le protéger (Maj + clic : retirer).' },
   { id: 'erase', label: 'Gomme', hint: 'Efface peinture et lumière.' },
 ];
 
@@ -31,6 +34,12 @@ const DEMOS = [
   { id: 'brick', label: 'Mur de briques' },
   { id: 'drape', label: 'Tissu drapé' },
   { id: 'face', label: 'Sphère éclairée' },
+];
+
+const FONTS = [
+  { id: 'sans', label: 'Sans gras', css: 'bold 300px Arial, Helvetica, sans-serif' },
+  { id: 'serif', label: 'Serif', css: 'bold 300px Georgia, serif' },
+  { id: 'mono', label: 'Monospace', css: 'bold 300px "Courier New", monospace' },
 ];
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -73,7 +82,6 @@ function makeDemo(kind, w, h) {
       }
     }
     addGrain(g, w, h, 26);
-    // Objet au premier plan, éclairé en haut à gauche.
     const grd = g.createRadialGradient(w * 0.28, h * 0.55, 10, w * 0.3, h * 0.6, h * 0.22);
     grd.addColorStop(0, '#f2e6d0');
     grd.addColorStop(1, '#3d3d46');
@@ -100,7 +108,6 @@ function makeDemo(kind, w, h) {
     g.putImageData(img, 0, 0);
     addGrain(g, w, h, 10);
   } else {
-    // Sphère stylisée, lumière latérale, pores sur la surface.
     const img = g.createImageData(w, h);
     const d = img.data;
     const R = Math.min(w, h) * 0.38;
@@ -137,7 +144,7 @@ function makeDemo(kind, w, h) {
   return c;
 }
 
-/* ----------------------------- Moteur d'analyse ----------------------------- */
+/* ----------------------------- Analyse de la scène ----------------------------- */
 
 function boxBlur(src, w, h, r) {
   const tmp = new Float32Array(w * h);
@@ -147,8 +154,7 @@ function boxBlur(src, w, h, r) {
       let s = 0;
       let c = 0;
       for (let k = -r; k <= r; k++) {
-        const xx = clamp(x + k, 0, w - 1);
-        s += src[y * w + xx];
+        s += src[y * w + clamp(x + k, 0, w - 1)];
         c++;
       }
       tmp[y * w + x] = s / c;
@@ -159,8 +165,7 @@ function boxBlur(src, w, h, r) {
       let s = 0;
       let c = 0;
       for (let k = -r; k <= r; k++) {
-        const yy = clamp(y + k, 0, h - 1);
-        s += tmp[yy * w + x];
+        s += tmp[clamp(y + k, 0, h - 1) * w + x];
         c++;
       }
       out[y * w + x] = s / c;
@@ -169,7 +174,7 @@ function boxBlur(src, w, h, r) {
   return out;
 }
 
-/** Calcule luminance, carte d'ombres (basses/hautes fréquences) et normales (Sobel). */
+/** Luminance, carte d'ombres (basses et hautes fréquences) et normales (Sobel). */
 function analyze(imageData) {
   const { width: w, height: h, data } = imageData;
   const n = w * h;
@@ -179,12 +184,10 @@ function analyze(imageData) {
     lum[i] = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) / 255;
   }
 
-  // Ombres : base lissée + détails amplifiés (plis, grain).
   const base = boxBlur(lum, w, h, 8);
   const shade = new Float32Array(n);
   for (let i = 0; i < n; i++) shade[i] = clamp(base[i] + (lum[i] - base[i]) * 2, 0, 1);
 
-  // Relief : gradients Sobel sur la luminance → normales de surface.
   const nx = new Float32Array(n);
   const ny = new Float32Array(n);
   const nz = new Float32Array(n).fill(1);
@@ -192,10 +195,8 @@ function analyze(imageData) {
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
-      const gx =
-        -lum[i - w - 1] + lum[i - w + 1] - 2 * lum[i - 1] + 2 * lum[i + 1] - lum[i + w - 1] + lum[i + w + 1];
-      const gy =
-        -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
+      const gx = -lum[i - w - 1] + lum[i - w + 1] - 2 * lum[i - 1] + 2 * lum[i + 1] - lum[i + w - 1] + lum[i + w + 1];
+      const gy = -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
       const vx = -gx * K;
       const vy = -gy * K;
       const len = Math.sqrt(vx * vx + vy * vy + 1);
@@ -220,7 +221,7 @@ function analyze(imageData) {
   };
 }
 
-/** Sélection par similarité de couleur à partir d'un point (baguette magique). */
+/** Sélection par couleur proche, à partir d'un point (baguette magique). */
 function floodSelect(base, w, h, sx, sy, tol) {
   const region = new Uint8Array(w * h);
   const seen = new Uint8Array(w * h);
@@ -253,6 +254,188 @@ function floodSelect(base, w, h, sx, sy, tol) {
   return region;
 }
 
+/* ----------------------------- Géométrie : perspective ----------------------------- */
+
+/**
+ * Homographie du carré unitaire (0,0)(1,0)(1,1)(0,1) vers le quadrilatère q (4 coins, ordre horaire).
+ * Retourne une matrice 3x3 à plat (9 nombres) ou null.
+ */
+function squareToQuad(q) {
+  const [x0, y0] = q[0];
+  const [x1, y1] = q[1];
+  const [x2, y2] = q[2];
+  const [x3, y3] = q[3];
+  const sx = x0 - x1 + x2 - x3;
+  const sy = y0 - y1 + y2 - y3;
+  if (Math.abs(sx) < 1e-9 && Math.abs(sy) < 1e-9) {
+    // Parallélogramme : pas de perspective.
+    return [x1 - x0, x3 - x0, x0, y1 - y0, y3 - y0, y0, 0, 0, 1];
+  }
+  const dx1 = x1 - x2;
+  const dx2 = x3 - x2;
+  const dy1 = y1 - y2;
+  const dy2 = y3 - y2;
+  const den = dx1 * dy2 - dx2 * dy1;
+  if (Math.abs(den) < 1e-9) return null;
+  const g = (sx * dy2 - dx2 * sy) / den;
+  const h = (dx1 * sy - sx * dy1) / den;
+  return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h, 1];
+}
+
+function invert3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  if (Math.abs(det) < 1e-12) return null;
+  const id = 1 / det;
+  return [
+    A * id, -(b * i - c * h) * id, (b * f - c * e) * id,
+    B * id, (a * i - c * g) * id, -(a * f - c * d) * id,
+    C * id, -(a * h - b * g) * id, (a * e - b * d) * id,
+  ];
+}
+
+function pointInQuad(q, x, y) {
+  let pos = 0;
+  let neg = 0;
+  for (let i = 0; i < 4; i++) {
+    const [ax, ay] = q[i];
+    const [bx, by] = q[(i + 1) % 4];
+    const cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    if (cross > 0) pos++;
+    else if (cross < 0) neg++;
+  }
+  return pos === 0 || neg === 0;
+}
+
+/** Recalcule la matrice inverse et la boîte englobante d'un motif plaqué. */
+function setupDecal(d, sc) {
+  const H = squareToQuad(d.corners);
+  d.inv = H ? invert3(H) : null;
+  const xs = d.corners.map((c) => c[0]);
+  const ys = d.corners.map((c) => c[1]);
+  d.bbox = [
+    clamp(Math.floor(Math.min(...xs)), 0, sc.w - 1),
+    clamp(Math.floor(Math.min(...ys)), 0, sc.h - 1),
+    clamp(Math.ceil(Math.max(...xs)), 0, sc.w - 1),
+    clamp(Math.ceil(Math.max(...ys)), 0, sc.h - 1),
+  ];
+  return d;
+}
+
+/** Options de rendu du motif : déformation par les plis, couleur, opacité, boîte élargie. */
+function makeDecalOpts(d, s, sc) {
+  const foldPx = s.fold * 0.06 * Math.min(sc.w, sc.h);
+  const pad = Math.ceil(foldPx) + 2;
+  const [bx0, by0, bx1, by1] = d.bbox;
+  return {
+    ...d,
+    foldPx,
+    color: hexToRgb(s.decalColor),
+    opacity: s.decalOpacity,
+    bbox: [
+      clamp(bx0 - pad, 0, sc.w - 1),
+      clamp(by0 - pad, 0, sc.h - 1),
+      clamp(bx1 + pad, 0, sc.w - 1),
+      clamp(by1 + pad, 0, sc.h - 1),
+    ],
+  };
+}
+
+/**
+ * Échantillonne le motif au pixel (x, y).
+ * Les normales déplacent légèrement le point d'échantillonnage : le motif épouse les plis.
+ * Écrit r, g, b (0-255) et a (0-1) dans out. Retourne false hors du motif.
+ */
+function sampleDecal(d, sc, x, y, out) {
+  if (!d.inv) return false;
+  const idx = Math.round(y) * sc.w + Math.round(x);
+  const xs = x - sc.nx[idx] * d.foldPx;
+  const ys = y - sc.ny[idx] * d.foldPx;
+  const m = d.inv;
+  const den = m[6] * xs + m[7] * ys + m[8];
+  if (Math.abs(den) < 1e-9) return false;
+  const u = (m[0] * xs + m[1] * ys + m[2]) / den;
+  const v = (m[3] * xs + m[4] * ys + m[5]) / den;
+  if (u < 0 || u >= 1 || v < 0 || v >= 1) return false;
+  const tx = Math.min(d.tex.w - 1, Math.floor(u * d.tex.w));
+  const ty = Math.min(d.tex.h - 1, Math.floor(v * d.tex.h));
+  const t = (ty * d.tex.w + tx) * 4;
+  const a = d.tex.data[t + 3] / 255;
+  if (a <= 0) return false;
+  if (d.kind === 'image') {
+    out[0] = d.tex.data[t];
+    out[1] = d.tex.data[t + 1];
+    out[2] = d.tex.data[t + 2];
+  } else {
+    out[0] = d.color[0];
+    out[1] = d.color[1];
+    out[2] = d.color[2];
+  }
+  out[3] = a * d.opacity;
+  return true;
+}
+
+/* ----------------------------- Textures ----------------------------- */
+
+function makeTexture(canvas) {
+  const g = canvas.getContext('2d');
+  return { w: canvas.width, h: canvas.height, data: g.getImageData(0, 0, canvas.width, canvas.height).data };
+}
+
+function textTexture(text, fontId) {
+  const c = document.createElement('canvas');
+  c.width = TEX_MAX;
+  c.height = 512;
+  const g = c.getContext('2d');
+  const label = text || ' ';
+  const fontCss = FONTS.find((f) => f.id === fontId)?.css ?? FONTS[0].css;
+  g.font = fontCss;
+  const measured = g.measureText(label).width;
+  const k = Math.min(1, (TEX_MAX * 0.9) / Math.max(1, measured));
+  g.font = fontCss.replace('300px', `${300 * k}px`);
+  g.fillStyle = '#fff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(label, c.width / 2, c.height / 2);
+  return makeTexture(c);
+}
+
+function imageTexture(img) {
+  const sw = img.naturalWidth;
+  const sh = img.naturalHeight;
+  const scale = Math.min(1, TEX_MAX / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(sw * scale));
+  c.height = Math.max(1, Math.round(sh * scale));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return makeTexture(c);
+}
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      reject(new Error('Veuillez choisir une image (PNG, JPG, WebP…).'));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Image illisible.'));
+    };
+    img.src = url;
+  });
+}
+
+/* ----------------------------- Compositing ----------------------------- */
+
 /** Composition « over » d'un pixel dans une couche RGBA (0-255). */
 function over(layer, idx, rgb, a) {
   if (a <= 0) return;
@@ -267,14 +450,20 @@ function over(layer, idx, rgb, a) {
 
 const hardLight = (b, s) => (s <= 0.5 ? 2 * b * s : 1 - 2 * (1 - b) * (1 - s));
 
-/** Assemble l'image : base + peinture (mode hard light, ombres préservées) + lumière (selon les normales). */
-function compose(sc, view, keep) {
+/** Facteur de relief : plus sombre dans les creux (normale inclinée), plus clair sur les bosses. */
+const reliefFactor = (nz, relief) => clamp(1 - relief * (1 - nz) * 2, 0.3, 1.2);
+
+/**
+ * Assemble l'image : base, peinture, lumière, puis motif plaqué.
+ * o = { keep, relief, decal }
+ */
+function compose(sc, view, o) {
   const { w, h, base, shade, nx, ny, nz, paint, light, mask, out } = sc;
-  const o = out.data;
+  const ob = out.data;
   const n = w * h;
 
   if (view === 'original') {
-    o.set(base);
+    ob.set(base);
     return;
   }
 
@@ -282,25 +471,24 @@ function compose(sc, view, keep) {
     const p = i * 4;
     if (view === 'shade') {
       const v = shade[i] * 255;
-      o[p] = v;
-      o[p + 1] = v;
-      o[p + 2] = v;
-      o[p + 3] = 255;
+      ob[p] = v;
+      ob[p + 1] = v;
+      ob[p + 2] = v;
+      ob[p + 3] = 255;
       continue;
     }
     if (view === 'normal') {
-      o[p] = (nx[i] * 0.5 + 0.5) * 255;
-      o[p + 1] = (ny[i] * 0.5 + 0.5) * 255;
-      o[p + 2] = nz[i] * 255;
-      o[p + 3] = 255;
+      ob[p] = (nx[i] * 0.5 + 0.5) * 255;
+      ob[p + 1] = (ny[i] * 0.5 + 0.5) * 255;
+      ob[p + 2] = nz[i] * 255;
+      ob[p + 3] = 255;
       continue;
     }
     if (view === 'mask') {
-      const v = mask[i] ? 255 : 0;
-      o[p] = v;
-      o[p + 1] = mask[i] ? 80 : 0;
-      o[p + 2] = v;
-      o[p + 3] = 255;
+      ob[p] = mask[i] ? 255 : 0;
+      ob[p + 1] = mask[i] ? 80 : 0;
+      ob[p + 2] = mask[i] ? 255 : 0;
+      ob[p + 3] = 255;
       continue;
     }
 
@@ -311,18 +499,16 @@ function compose(sc, view, keep) {
     if (!mask[i]) {
       const pa = paint[p + 3] / 255;
       if (pa > 0) {
-        // Peinture : la couleur est modulée par l'éclairage d'origine (keep = ombres préservées).
-        const sh = 1 - keep + keep * shade[i];
-        const pr = (paint[p] / 255) * sh;
-        const pg = (paint[p + 1] / 255) * sh;
-        const pb = (paint[p + 2] / 255) * sh;
+        const sh = (1 - o.keep + o.keep * shade[i]) * reliefFactor(nz[i], o.relief);
+        const pr = clamp((paint[p] / 255) * sh, 0, 1);
+        const pg = clamp((paint[p + 1] / 255) * sh, 0, 1);
+        const pb = clamp((paint[p + 2] / 255) * sh, 0, 1);
         r = r * (1 - pa) + pa * hardLight(r, pr);
         g = g * (1 - pa) + pa * hardLight(g, pg);
         b = b * (1 - pa) + pa * hardLight(b, pb);
       }
       const la = light[p + 3] / 255;
       if (la > 0) {
-        // Lumière : n'éclaire que les faces orientées vers le spectateur, les creux restent sombres.
         const k = la * Math.pow(Math.max(0, nz[i]), 1.5);
         r += (light[p] / 255) * k;
         g += (light[p + 1] / 255) * k;
@@ -330,14 +516,56 @@ function compose(sc, view, keep) {
       }
     }
 
-    o[p] = clamp(r, 0, 1) * 255;
-    o[p + 1] = clamp(g, 0, 1) * 255;
-    o[p + 2] = clamp(b, 0, 1) * 255;
-    o[p + 3] = 255;
+    ob[p] = clamp(r, 0, 1) * 255;
+    ob[p + 1] = clamp(g, 0, 1) * 255;
+    ob[p + 2] = clamp(b, 0, 1) * 255;
+    ob[p + 3] = 255;
+  }
+
+  // Motif plaqué : appliqué après la peinture, avec les mêmes ombres et le même relief.
+  if (view === 'result' && o.decal) {
+    const d = o.decal;
+    const tmp = [0, 0, 0, 0];
+    const [x0, y0, x1, y1] = d.bbox;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = y * w + x;
+        if (mask[i]) continue;
+        if (!sampleDecal(d, sc, x, y, tmp)) continue;
+        const p = i * 4;
+        const sh = (1 - o.keep + o.keep * shade[i]) * reliefFactor(nz[i], o.relief);
+        const a = tmp[3];
+        for (let c = 0; c < 3; c++) {
+          const bv = ob[p + c] / 255;
+          const sv = clamp((tmp[c] / 255) * sh, 0, 1);
+          ob[p + c] = (bv * (1 - a) + a * hardLight(bv, sv)) * 255;
+        }
+      }
+    }
   }
 }
 
-/* ----------------------------- Composant ----------------------------- */
+function drawDecalOverlay(ctx, d, canvas) {
+  const lw = Math.max(1.5, canvas.width / 400);
+  const hr = Math.max(6, canvas.width * 0.012);
+  ctx.save();
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = '#c084fc';
+  ctx.beginPath();
+  d.corners.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  d.corners.forEach(([x, y]) => {
+    ctx.beginPath();
+    ctx.arc(x, y, hr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
+/* ----------------------------- Interface ----------------------------- */
 
 function Slider({ label, value, min, max, step, onChange, format }) {
   return (
@@ -359,17 +587,23 @@ function Slider({ label, value, min, max, step, onChange, format }) {
   );
 }
 
+const pct = (v) => `${Math.round(v * 100)} %`;
+
 export default function DeepBrush() {
   const canvasRef = useRef(null);
   const fileRef = useRef(null);
+  const decalFileRef = useRef(null);
   const sceneRef = useRef(null);
+  const decalRef = useRef(null); // motif plaqué courant (coins, texture, matrice)
   const undoRef = useRef([]);
   const drawingRef = useRef(false);
   const lastRef = useRef(null);
-  const strokeRef = useRef(null); // texte/motif pré-rendu pour le pinceau Motif
+  const strokeRef = useRef(null); // tampon Motif pré-rendu
+  const decalDragRef = useRef(null);
   const rafRef = useRef(0);
 
   const [ready, setReady] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [tool, setTool] = useState('paint');
   const [view, setView] = useState('result');
   const [holdOriginal, setHoldOriginal] = useState(false);
@@ -381,15 +615,23 @@ export default function DeepBrush() {
   const [hardness, setHardness] = useState(0.6);
   const [deform, setDeform] = useState(0.6);
   const [keep, setKeep] = useState(0.7);
+  const [relief, setRelief] = useState(0.5);
   const [tolerance, setTolerance] = useState(28);
+  const [maskMode, setMaskMode] = useState('add');
+  const [decalText, setDecalText] = useState('Hello');
+  const [decalFont, setDecalFont] = useState('sans');
+  const [decalColor, setDecalColor] = useState('#ffffff');
+  const [decalOpacity, setDecalOpacity] = useState(1);
+  const [fold, setFold] = useState(0.5);
+  const [hasDecal, setHasDecal] = useState(false);
   const [undoCount, setUndoCount] = useState(0);
   const [message, setMessage] = useState('');
 
-  // Valeurs courantes lisibles depuis les gestionnaires de pointeur et la boucle de rendu.
+  // Valeurs courantes, lisibles depuis les gestionnaires de pointeur et la boucle de rendu.
   const settingsRef = useRef({});
   settingsRef.current = {
-    tool, view, holdOriginal, text, color, lightColor, size,
-    opacity, hardness, deform, keep, tolerance,
+    tool, view, holdOriginal, text, color, lightColor, size, opacity, hardness, deform,
+    keep, relief, tolerance, maskMode, decalColor, decalOpacity, fold,
   };
 
   const renderNow = useCallback(() => {
@@ -398,8 +640,12 @@ export default function DeepBrush() {
     if (!sc || !canvas) return;
     const s = settingsRef.current;
     const v = s.holdOriginal ? 'original' : s.view;
-    compose(sc, v, s.keep);
-    canvas.getContext('2d').putImageData(sc.out, 0, 0);
+    const d = decalRef.current;
+    const dec = d ? makeDecalOpts(d, s, sc) : null;
+    compose(sc, v, { keep: s.keep, relief: s.relief, decal: dec });
+    const ctx = canvas.getContext('2d');
+    ctx.putImageData(sc.out, 0, 0);
+    if (d && s.tool === 'decal' && v === 'result') drawDecalOverlay(ctx, d, canvas);
   }, []);
 
   const scheduleRender = useCallback(() => {
@@ -409,9 +655,9 @@ export default function DeepBrush() {
 
   useEffect(() => {
     scheduleRender();
-  }, [view, holdOriginal, keep, ready, scheduleRender]);
+  }, [view, holdOriginal, keep, relief, decalColor, decalOpacity, fold, tool, ready, scheduleRender]);
 
-  /** Charge une image (élément ou canvas) dans la scène de travail. */
+  /** Charge une photo comme nouvelle scène. */
   const loadSource = useCallback((src) => {
     const sw = src.naturalWidth || src.width;
     const sh = src.naturalHeight || src.height;
@@ -421,10 +667,11 @@ export default function DeepBrush() {
     const tmp = document.createElement('canvas');
     tmp.width = w;
     tmp.height = h;
-    tmp.getContext('2d').drawImage(src, 0, 0, w, h);
-    const data = tmp.getContext('2d').getImageData(0, 0, w, h);
-
-    sceneRef.current = analyze(data);
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(src, 0, 0, w, h);
+    sceneRef.current = analyze(tctx.getImageData(0, 0, w, h));
+    decalRef.current = null;
+    setHasDecal(false);
     undoRef.current = [];
     setUndoCount(0);
     const canvas = canvasRef.current;
@@ -434,28 +681,106 @@ export default function DeepBrush() {
     setMessage('');
   }, []);
 
-  const onFile = (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !file.type.startsWith('image/')) {
-      setMessage('Veuillez importer une image (PNG, JPG, WebP…).');
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      loadSource(img);
-      URL.revokeObjectURL(url);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      setMessage('Image illisible.');
-    };
-    img.src = url;
+  const openPhoto = (file) => {
+    readImage(file).then(loadSource).catch((err) => setMessage(err.message));
   };
 
-  const loadDemo = (kind) => {
-    loadSource(makeDemo(kind, 960, 640));
+  /** Pose un motif (texte ou image) : garde les coins existants s'il y en a déjà un. */
+  const placeDecal = (tex, kind) => {
+    const sc = sceneRef.current;
+    if (!sc) return;
+    const prev = decalRef.current;
+    let corners;
+    if (prev) {
+      corners = prev.corners.map((c) => [c[0], c[1]]);
+    } else {
+      const cx = sc.w / 2;
+      const cy = sc.h / 2;
+      const hw = sc.w * 0.18;
+      const hh = hw * (tex.h / tex.w);
+      corners = [[cx - hw, cy - hh], [cx + hw, cy - hh], [cx + hw, cy + hh], [cx - hw, cy + hh]];
+    }
+    decalRef.current = setupDecal({ kind, tex, corners, color: null }, sc);
+    setHasDecal(true);
+    setTool('decal');
+    scheduleRender();
+  };
+
+  const onPhotoFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    openPhoto(file);
+  };
+
+  const onDecalFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    readImage(file)
+      .then((img) => placeDecal(imageTexture(img), 'image'))
+      .catch((err) => setMessage(err.message));
+  };
+
+  const onDragOver = (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    setDragging(true);
+  };
+
+  const onDrop = (e) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (!sceneRef.current) {
+      openPhoto(file);
+      return;
+    }
+    readImage(file)
+      .then((img) => placeDecal(imageTexture(img), 'image'))
+      .catch((err) => setMessage(err.message));
+  };
+
+  const loadDemo = (kind) => loadSource(makeDemo(kind, 960, 640));
+
+  /** Texte : ajouté ou mis à jour sur le motif courant. */
+  const updateText = (value) => {
+    setDecalText(value);
+    const sc = sceneRef.current;
+    if (!sc) return;
+    placeDecal(textTexture(value, decalFont), 'text');
+  };
+
+  const changeFont = (id) => {
+    setDecalFont(id);
+    if (sceneRef.current) placeDecal(textTexture(decalText, id), 'text');
+  };
+
+  const removeDecal = () => {
+    decalRef.current = null;
+    setHasDecal(false);
+    scheduleRender();
+  };
+
+  /** Grave le motif dans la couche de peinture (il peut alors être gommé). */
+  const bakeDecal = () => {
+    const sc = sceneRef.current;
+    const d = decalRef.current;
+    if (!sc || !d) return;
+    const opts = makeDecalOpts(d, settingsRef.current, sc);
+    pushUndo();
+    const tmp = [0, 0, 0, 0];
+    const [x0, y0, x1, y1] = opts.bbox;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = y * sc.w + x;
+        if (sc.mask[i]) continue;
+        if (!sampleDecal(opts, sc, x, y, tmp)) continue;
+        over(sc.paint, i, [tmp[0], tmp[1], tmp[2]], tmp[3]);
+      }
+    }
+    decalRef.current = null;
+    setHasDecal(false);
+    scheduleRender();
   };
 
   // Ctrl+Z : annuler.
@@ -481,32 +806,24 @@ export default function DeepBrush() {
     return () => window.removeEventListener('keydown', onKey);
   }, [undo]);
 
-  const pushUndo = () => {
+  function pushUndo() {
     const sc = sceneRef.current;
-    undoRef.current.push({
-      paint: sc.paint.slice(),
-      light: sc.light.slice(),
-      mask: sc.mask.slice(),
-    });
+    undoRef.current.push({ paint: sc.paint.slice(), light: sc.light.slice(), mask: sc.mask.slice() });
     if (undoRef.current.length > UNDO_LIMIT) undoRef.current.shift();
     setUndoCount(undoRef.current.length);
-  };
+  }
 
-  /** Prépare le tampon Motif/Texte : texte rendu dans un petit canvas, ajusté au diamètre du pinceau. */
+  /** Prépare le tampon Motif : texte rendu dans un petit canvas, à la taille du pinceau. */
   const prepareStamp = (s) => {
     const S = Math.max(8, Math.ceil(s.size) + 2);
     const c = document.createElement('canvas');
     c.width = S;
     c.height = S;
     const g = c.getContext('2d');
-    let font = S * 0.8;
-    g.font = `bold ${font}px sans-serif`;
     const label = s.text || '★';
+    g.font = `bold ${S * 0.8}px sans-serif`;
     const measured = g.measureText(label).width;
-    if (measured > S * 0.9) {
-      font = font * ((S * 0.9) / measured);
-      g.font = `bold ${font}px sans-serif`;
-    }
+    if (measured > S * 0.9) g.font = `bold ${S * 0.8 * ((S * 0.9) / measured)}px sans-serif`;
     g.fillStyle = '#fff';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -535,6 +852,10 @@ export default function DeepBrush() {
         if (d > r) continue;
         const idx = py * sc.w + px;
 
+        if (s.tool === 'maskbrush') {
+          sc.mask[idx] = s.maskMode === 'add' ? 1 : 0;
+          continue;
+        }
         if (s.tool === 'erase') {
           const a = Math.pow(1 - d / r, exp) * s.opacity;
           sc.paint[idx * 4 + 3] *= 1 - a;
@@ -543,15 +864,12 @@ export default function DeepBrush() {
         }
         if (sc.mask[idx]) continue; // le premier plan bloque la peinture
 
-        const f = 1 - d / r;
-        const a = Math.pow(f, exp) * s.opacity;
-
+        const a = Math.pow(1 - d / r, exp) * s.opacity;
         if (s.tool === 'paint') {
           over(sc.paint, idx, rgb, a);
         } else if (s.tool === 'light') {
           over(sc.light, idx, lrgb, a);
         } else if (s.tool === 'warp' && stamp) {
-          // Le tampon est échantillonné avec un décalage selon la normale : il suit les plis.
           const u = (dx - sc.nx[idx] * s.deform * r * 2.5) / r;
           const v = (dy - sc.ny[idx] * s.deform * r * 2.5) / r;
           if (Math.abs(u) > 1 || Math.abs(v) > 1) continue;
@@ -594,9 +912,25 @@ export default function DeepBrush() {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     if (ix < 0 || iy < 0 || ix >= sc.w || iy >= sc.h) return;
+    const canvas = canvasRef.current;
 
-    pushUndo();
+    if (tool === 'decal') {
+      const d = decalRef.current;
+      if (!d) return;
+      const tol = Math.max(10, canvas.width * 0.02);
+      const hit = d.corners.findIndex(([cx, cy]) => Math.hypot(x - cx, y - cy) < tol);
+      if (hit >= 0) {
+        decalDragRef.current = { mode: 'corner', i: hit };
+        canvas.setPointerCapture(e.pointerId);
+      } else if (pointInQuad(d.corners, x, y)) {
+        decalDragRef.current = { mode: 'move', sx: x, sy: y, orig: d.corners.map((c) => [c[0], c[1]]) };
+        canvas.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+
     if (tool === 'exclude') {
+      pushUndo();
       const region = floodSelect(sc.base, sc.w, sc.h, ix, iy, tolerance);
       const add = !e.shiftKey;
       for (let i = 0; i < region.length; i++) {
@@ -606,14 +940,32 @@ export default function DeepBrush() {
       return;
     }
 
+    pushUndo();
     if (tool === 'warp') prepareStamp(settingsRef.current);
-    canvasRef.current.setPointerCapture(e.pointerId);
+    canvas.setPointerCapture(e.pointerId);
     drawingRef.current = true;
     lastRef.current = { x, y };
     strokeTo(x, y);
   };
 
   const onPointerMove = (e) => {
+    const drag = decalDragRef.current;
+    if (drag) {
+      const d = decalRef.current;
+      const sc = sceneRef.current;
+      if (!d || !sc) return;
+      const { x, y } = toScene(e);
+      if (drag.mode === 'corner') {
+        d.corners[drag.i] = [x, y];
+      } else {
+        const dx = x - drag.sx;
+        const dy = y - drag.sy;
+        d.corners = drag.orig.map(([cx, cy]) => [cx + dx, cy + dy]);
+      }
+      setupDecal(d, sc);
+      scheduleRender();
+      return;
+    }
     if (!drawingRef.current) return;
     const { x, y } = toScene(e);
     strokeTo(x, y);
@@ -621,6 +973,7 @@ export default function DeepBrush() {
 
   const endStroke = () => {
     drawingRef.current = false;
+    decalDragRef.current = null;
     strokeRef.current = null;
   };
 
@@ -645,7 +998,9 @@ export default function DeepBrush() {
     const sc = sceneRef.current;
     const canvas = canvasRef.current;
     if (!sc || !canvas) return;
-    compose(sc, 'result', keep);
+    const s = settingsRef.current;
+    const d = decalRef.current;
+    compose(sc, 'result', { keep: s.keep, relief: s.relief, decal: d ? makeDecalOpts(d, s, sc) : null });
     canvas.getContext('2d').putImageData(sc.out, 0, 0);
     canvas.toBlob((blob) => {
       const a = document.createElement('a');
@@ -661,7 +1016,18 @@ export default function DeepBrush() {
   const activeTool = TOOLS.find((t) => t.id === tool);
 
   return (
-    <div className="flex min-h-screen flex-col bg-neutral-950 font-sans text-neutral-100">
+    <div
+      className="relative flex min-h-screen flex-col bg-neutral-950 font-sans text-neutral-100"
+      onDragOver={onDragOver}
+      onDragLeave={() => setDragging(false)}
+      onDrop={onDrop}
+    >
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-violet-950/70 text-sm text-violet-100">
+          {hasScene ? 'Déposez l’image pour la plaquer sur la scène' : 'Déposez votre photo pour commencer'}
+        </div>
+      )}
+
       <header className="flex flex-wrap items-center gap-3 border-b border-white/5 bg-neutral-900/70 px-4 py-2">
         <div className="flex items-center gap-2">
           <span className="grid h-6 w-6 place-items-center rounded bg-gradient-to-br from-fuchsia-500 to-violet-600 text-[10px] font-bold">
@@ -695,12 +1061,19 @@ export default function DeepBrush() {
           Maintenir : avant / après
         </button>
 
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap gap-2">
           <button
             onClick={() => fileRef.current?.click()}
             className="rounded-md border border-white/10 px-3 py-1 text-xs hover:bg-white/5"
           >
             Importer une photo
+          </button>
+          <button
+            onClick={() => decalFileRef.current?.click()}
+            disabled={!hasScene}
+            className="rounded-md border border-white/10 px-3 py-1 text-xs hover:bg-white/5 disabled:opacity-40"
+          >
+            Plaquer une image
           </button>
           <button
             onClick={exportPng}
@@ -709,7 +1082,8 @@ export default function DeepBrush() {
           >
             Exporter PNG
           </button>
-          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onFile} />
+          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPhotoFile} />
+          <input ref={decalFileRef} type="file" accept="image/*" className="hidden" onChange={onDecalFile} />
         </div>
       </header>
 
@@ -731,6 +1105,22 @@ export default function DeepBrush() {
             ))}
           </div>
 
+          {tool === 'maskbrush' && (
+            <div className="flex gap-1">
+              {['add', 'remove'].map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMaskMode(m)}
+                  className={`flex-1 rounded-md px-2 py-1.5 text-xs ${
+                    maskMode === m ? 'bg-violet-600 text-white' : 'border border-white/10 text-neutral-300'
+                  }`}
+                >
+                  {m === 'add' ? 'Protéger' : 'Retirer'}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="space-y-2">
             <button
               onClick={undo}
@@ -744,7 +1134,7 @@ export default function DeepBrush() {
               disabled={!hasScene}
               className="w-full rounded-md border border-white/10 px-3 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
             >
-              Effacer le premier plan
+              Effacer les protections
             </button>
             <button
               onClick={clearPaint}
@@ -773,7 +1163,7 @@ export default function DeepBrush() {
         <main className="flex flex-1 flex-col items-center justify-center gap-3 p-4">
           {!hasScene && (
             <div className="max-w-sm text-center text-sm text-neutral-400">
-              Choisissez une scène de test ou importez votre photo pour commencer.
+              Choisissez une scène de test, importez une photo, ou glissez-la ici.
             </div>
           )}
           <canvas
@@ -783,9 +1173,7 @@ export default function DeepBrush() {
             onPointerUp={endStroke}
             onPointerCancel={endStroke}
             style={{ touchAction: 'none' }}
-            className={`max-h-[72vh] max-w-full rounded-lg shadow-2xl ${
-              hasScene ? 'cursor-crosshair' : 'hidden'
-            }`}
+            className={`max-h-[72vh] max-w-full rounded-lg shadow-2xl ${hasScene ? 'cursor-crosshair' : 'hidden'}`}
           />
           {message && <p className="text-xs text-rose-400">{message}</p>}
           <p className="text-center text-[11px] text-neutral-500">
@@ -793,59 +1181,122 @@ export default function DeepBrush() {
           </p>
         </main>
 
-        {/* Droite : réglages du pinceau */}
-        <aside className="w-full space-y-4 border-t border-white/5 bg-neutral-900/40 p-4 lg:w-64 lg:border-l lg:border-t-0">
-          <p className="text-[11px] uppercase tracking-wider text-neutral-500">Pinceau</p>
-          <Slider label="Taille" value={size} min={4} max={160} step={1} onChange={setSize} format={(v) => `${v} px`} />
-          <Slider label="Opacité" value={opacity} min={0.05} max={1} step={0.01} onChange={setOpacity} format={(v) => `${Math.round(v * 100)} %`} />
-          <Slider label="Dureté" value={hardness} min={0} max={1} step={0.01} onChange={setHardness} format={(v) => `${Math.round(v * 100)} %`} />
-          <Slider label="Déformation 3D" value={deform} min={0} max={1} step={0.01} onChange={setDeform} format={(v) => `${Math.round(v * 100)} %`} />
-          <Slider label="Ombres préservées" value={keep} min={0} max={1} step={0.01} onChange={setKeep} format={(v) => `${Math.round(v * 100)} %`} />
-          <Slider label="Tolérance (premier plan)" value={tolerance} min={4} max={80} step={1} onChange={setTolerance} />
+        {/* Droite : réglages */}
+        <aside className="w-full space-y-5 border-t border-white/5 bg-neutral-900/40 p-4 lg:w-64 lg:border-l lg:border-t-0">
+          <section className="space-y-3">
+            <p className="text-[11px] uppercase tracking-wider text-neutral-500">Pinceau</p>
+            <Slider label="Taille" value={size} min={4} max={160} step={1} onChange={setSize} format={(v) => `${v} px`} />
+            <Slider label="Opacité" value={opacity} min={0.05} max={1} step={0.01} onChange={setOpacity} format={pct} />
+            <Slider label="Dureté" value={hardness} min={0} max={1} step={0.01} onChange={setHardness} format={pct} />
+            <Slider label="Déformation (tampon)" value={deform} min={0} max={1} step={0.01} onChange={setDeform} format={pct} />
+            <Slider label="Tolérance (premier plan)" value={tolerance} min={4} max={80} step={1} onChange={setTolerance} />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-neutral-400">Couleur</span>
+              <input
+                type="color"
+                value={color}
+                onChange={(e) => setColor(e.target.value)}
+                className="h-8 w-14 cursor-pointer rounded border border-white/10 bg-transparent"
+              />
+            </div>
+            <label className="block space-y-1">
+              <span className="text-xs text-neutral-400">Texte du tampon</span>
+              <input
+                type="text"
+                value={text}
+                maxLength={12}
+                onChange={(e) => setText(e.target.value)}
+                className="w-full rounded-md border border-white/10 bg-neutral-900 px-2 py-1.5 text-sm outline-none focus:border-violet-500"
+              />
+            </label>
+          </section>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-neutral-400">Couleur</span>
-            <input
-              type="color"
-              value={color}
-              onChange={(e) => setColor(e.target.value)}
-              className="h-8 w-14 cursor-pointer rounded border border-white/10 bg-transparent"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <span className="text-xs text-neutral-400">Lumière</span>
-            <div className="flex flex-wrap gap-1">
-              {LIGHT_PRESETS.map((p) => (
+          <section className="space-y-3">
+            <p className="text-[11px] uppercase tracking-wider text-neutral-500">Texte / image plaqués</p>
+            <label className="block space-y-1">
+              <span className="text-xs text-neutral-400">Texte</span>
+              <input
+                type="text"
+                value={decalText}
+                maxLength={40}
+                disabled={!hasScene}
+                onChange={(e) => updateText(e.target.value)}
+                className="w-full rounded-md border border-white/10 bg-neutral-900 px-2 py-1.5 text-sm outline-none focus:border-violet-500 disabled:opacity-40"
+              />
+            </label>
+            <div className="flex gap-1">
+              {FONTS.map((f) => (
                 <button
-                  key={p.label}
-                  onClick={() => setLightColor(p.color)}
-                  className="rounded-md border border-white/10 px-2 py-1 text-[11px] hover:bg-white/5"
-                  style={{ boxShadow: lightColor === p.color ? `inset 0 0 0 1px ${p.color}` : undefined }}
+                  key={f.id}
+                  onClick={() => changeFont(f.id)}
+                  disabled={!hasScene}
+                  className={`flex-1 rounded-md px-1 py-1 text-[11px] disabled:opacity-40 ${
+                    decalFont === f.id ? 'bg-violet-600 text-white' : 'border border-white/10 text-neutral-300'
+                  }`}
                 >
-                  <span className="mr-1 inline-block h-2 w-2 rounded-full align-middle" style={{ background: p.color }} />
-                  {p.label}
+                  {f.label}
                 </button>
               ))}
             </div>
-            <input
-              type="color"
-              value={lightColor}
-              onChange={(e) => setLightColor(e.target.value)}
-              className="h-8 w-full cursor-pointer rounded border border-white/10 bg-transparent"
-            />
-          </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-neutral-400">Couleur du texte</span>
+              <input
+                type="color"
+                value={decalColor}
+                onChange={(e) => setDecalColor(e.target.value)}
+                className="h-8 w-14 cursor-pointer rounded border border-white/10 bg-transparent"
+              />
+            </div>
+            <Slider label="Opacité" value={decalOpacity} min={0.05} max={1} step={0.01} onChange={setDecalOpacity} format={pct} />
+            <Slider label="Plis suivis" value={fold} min={0} max={1} step={0.01} onChange={setFold} format={pct} />
+            <div className="flex gap-2">
+              <button
+                onClick={bakeDecal}
+                disabled={!hasDecal}
+                className="flex-1 rounded-md bg-violet-600 px-2 py-1.5 text-xs text-white hover:bg-violet-500 disabled:opacity-40"
+              >
+                Valider
+              </button>
+              <button
+                onClick={removeDecal}
+                disabled={!hasDecal}
+                className="flex-1 rounded-md border border-white/10 px-2 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
+              >
+                Retirer
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-neutral-500">
+              Le motif suit la perspective des coins et se plie avec le relief. « Valider » le grave dans la peinture.
+            </p>
+          </section>
 
-          <label className="block space-y-1">
-            <span className="text-xs text-neutral-400">Texte / motif (Motif)</span>
-            <input
-              type="text"
-              value={text}
-              maxLength={12}
-              onChange={(e) => setText(e.target.value)}
-              className="w-full rounded-md border border-white/10 bg-neutral-900 px-2 py-1.5 text-sm outline-none focus:border-violet-500"
-            />
-          </label>
+          <section className="space-y-3">
+            <p className="text-[11px] uppercase tracking-wider text-neutral-500">Relief et lumière</p>
+            <Slider label="Relief sur la peinture" value={relief} min={0} max={1} step={0.01} onChange={setRelief} format={pct} />
+            <Slider label="Ombres préservées" value={keep} min={0} max={1} step={0.01} onChange={setKeep} format={pct} />
+            <div className="space-y-2">
+              <span className="text-xs text-neutral-400">Couleur de lumière</span>
+              <div className="flex flex-wrap gap-1">
+                {LIGHT_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    onClick={() => setLightColor(p.color)}
+                    className="rounded-md border border-white/10 px-2 py-1 text-[11px] hover:bg-white/5"
+                    style={{ boxShadow: lightColor === p.color ? `inset 0 0 0 1px ${p.color}` : undefined }}
+                  >
+                    <span className="mr-1 inline-block h-2 w-2 rounded-full align-middle" style={{ background: p.color }} />
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="color"
+                value={lightColor}
+                onChange={(e) => setLightColor(e.target.value)}
+                className="h-8 w-full cursor-pointer rounded border border-white/10 bg-transparent"
+              />
+            </div>
+          </section>
         </aside>
       </div>
     </div>
