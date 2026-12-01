@@ -461,7 +461,31 @@ function textTexture(text, fontId) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText(label, c.width / 2, c.height / 2);
-  return makeTexture(c);
+  // Recadrage sur la boîte réelle du texte : le quadrillage du motif suit alors le texte,
+  // et non une grande zone vide (ce qui rendait les lettres petites dans leur quadrilatère).
+  const { data, width, height } = g.getImageData(0, 0, c.width, c.height);
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > 8) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return makeTexture(c);
+  const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.04) + 2;
+  x0 = Math.max(0, x0 - pad);
+  y0 = Math.max(0, y0 - pad);
+  x1 = Math.min(width - 1, x1 + pad);
+  y1 = Math.min(height - 1, y1 + pad);
+  const cropped = document.createElement('canvas');
+  cropped.width = x1 - x0 + 1;
+  cropped.height = y1 - y0 + 1;
+  cropped.getContext('2d').drawImage(c, x0, y0, cropped.width, cropped.height, 0, 0, cropped.width, cropped.height);
+  return makeTexture(cropped);
 }
 
 function imageTexture(img) {
@@ -772,6 +796,14 @@ export default function DeepBrush() {
   const [guideFamily, setGuideFamily] = useState('h'); // 'h' horizontale, 'v' verticale
   const guideDragRef = useRef(null);
   const vpDragRef = useRef(false);
+  // Débogage (lecture seule) : coins du motif et point de fuite, pour les tests.
+  useEffect(() => {
+    window.__deepBrush = {
+      decal: () => (decalRef.current ? decalRef.current.corners : null),
+      vp: () => sceneRef.current?.vp ?? null,
+      tilt: () => sceneRef.current?.plane?.tiltDeg ?? null,
+    };
+  });
   const [undoCount, setUndoCount] = useState(0);
   const [message, setMessage] = useState('');
 
