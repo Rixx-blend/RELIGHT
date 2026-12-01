@@ -234,15 +234,22 @@ function analyze(imageData, depth = null) {
   const nz = new Float32Array(n).fill(1);
   // Profondeur IA : pentes très faibles, donc relief quasi plat. On la ramène à l'amplitude
   // moyenne de la luminance avant de calculer les normales.
-  const K = depth ? matchGain(depth, lum, w, h) : 6;
+  // Profondeur IA = grands plis (lisses) ; luminance = détail fin (joints, grain). On additionne les deux.
+  const Kd = depth ? 0.7 * matchGain(depth, lum, w, h) : 0;
+  const K = 6;
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
-      const g = depth || lum; // profondeur IA si disponible, sinon luminance
-      const gx = -g[i - w - 1] + g[i - w + 1] - 2 * g[i - 1] + 2 * g[i + 1] - g[i + w - 1] + g[i + w + 1];
-      const gy = -g[i - w - 1] - 2 * g[i - w] - g[i - w + 1] + g[i + w - 1] + 2 * g[i + w] + g[i + w + 1];
-      const vx = -gx * K;
-      const vy = -gy * K;
+      const gx = -lum[i - w - 1] + lum[i - w + 1] - 2 * lum[i - 1] + 2 * lum[i + 1] - lum[i + w - 1] + lum[i + w + 1];
+      const gy = -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
+      let vx = -gx * K;
+      let vy = -gy * K;
+      if (depth) {
+        const dx = -depth[i - w - 1] + depth[i - w + 1] - 2 * depth[i - 1] + 2 * depth[i + 1] - depth[i + w - 1] + depth[i + w + 1];
+        const dy = -depth[i - w - 1] - 2 * depth[i - w] - depth[i - w + 1] + depth[i + w - 1] + 2 * depth[i + w] + depth[i + w + 1];
+        vx += -dx * Kd;
+        vy += -dy * Kd;
+      }
       const len = Math.sqrt(vx * vx + vy * vy + 1);
       nx[i] = vx / len;
       ny[i] = vy / len;
