@@ -177,7 +177,7 @@ function boxBlur(src, w, h, r) {
 }
 
 /** Luminance, carte d'ombres (basses et hautes fréquences) et normales (Sobel). */
-function analyze(imageData) {
+function analyze(imageData, depth = null) {
   const { width: w, height: h, data } = imageData;
   const n = w * h;
   const lum = new Float32Array(n);
@@ -197,8 +197,9 @@ function analyze(imageData) {
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
-      const gx = -lum[i - w - 1] + lum[i - w + 1] - 2 * lum[i - 1] + 2 * lum[i + 1] - lum[i + w - 1] + lum[i + w + 1];
-      const gy = -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
+      const g = depth || lum; // profondeur IA si disponible, sinon luminance
+      const gx = -g[i - w - 1] + g[i - w + 1] - 2 * g[i - 1] + 2 * g[i + 1] - g[i + w - 1] + g[i + w + 1];
+      const gy = -g[i - w - 1] - 2 * g[i - w] - g[i - w + 1] + g[i + w - 1] + 2 * g[i + w] + g[i + w + 1];
       const vx = -gx * K;
       const vy = -gy * K;
       const len = Math.sqrt(vx * vx + vy * vy + 1);
@@ -702,6 +703,7 @@ export default function DeepBrush() {
   const [decalOpacity, setDecalOpacity] = useState(1);
   const [fold, setFold] = useState(0.3);
   const [hasDecal, setHasDecal] = useState(false);
+  const [depthBusy, setDepthBusy] = useState(false);
   const [planeInfo, setPlaneInfo] = useState(null); // { ok, tilt } ou { ok: false, error }
   const [showGrid, setShowGrid] = useState(true);
   const [guideFamily, setGuideFamily] = useState('h'); // 'h' horizontale, 'v' verticale
@@ -754,6 +756,8 @@ export default function DeepBrush() {
     const tctx = tmp.getContext('2d');
     tctx.drawImage(src, 0, 0, w, h);
     const scene = analyze(tctx.getImageData(0, 0, w, h));
+    scene.srcCanvas = tmp;
+    scene.depthOn = false;
     // Détection automatique du plan dès l'ouverture de la photo.
     const det = detectPlane(scene.base, w, h);
     scene.autoPlane = det.ok ? det : null;
@@ -880,6 +884,34 @@ export default function DeepBrush() {
       ? { ok: true, tilt: sc.autoPlane.tiltDeg, weak: !!sc.autoPlane.weak }
       : { ok: false, error: 'Lignes effacées. Tracez-en à la main ou recalculez le plan.' });
     scheduleRender();
+  };
+
+  /** Profondeur IA (Depth Anything, dans le navigateur) : remplace la luminance pour les normales (plis). */
+  const runDepth = async () => {
+    const sc = sceneRef.current;
+    if (!sc?.srcCanvas || depthBusy) return;
+    setDepthBusy(true);
+    setMessage('Chargement du modèle de profondeur (premier usage : téléchargement)…');
+    try {
+      const { estimateDepth } = await import('../lib/depth.js');
+      const dc = await estimateDepth(sc.srcCanvas, () => {});
+      const dctx = dc.getContext('2d');
+      const dd = dctx.getImageData(0, 0, sc.w, sc.h).data;
+      const depth = new Float32Array(sc.w * sc.h);
+      for (let i = 0; i < depth.length; i++) depth[i] = dd[i * 4] / 255;
+      const img = sc.srcCanvas.getContext('2d').getImageData(0, 0, sc.w, sc.h);
+      const fresh = analyze(img, depth);
+      sc.nx = fresh.nx;
+      sc.ny = fresh.ny;
+      sc.nz = fresh.nz;
+      sc.depthOn = true;
+      setMessage('Profondeur IA appliquée : les plis suivent la géométrie.');
+      scheduleRender();
+    } catch (e) {
+      setMessage(`Profondeur IA indisponible : ${e?.message ?? e}`);
+    } finally {
+      setDepthBusy(false);
+    }
   };
 
   /** Recale le motif courant sur le plan détecté (perspective du mur). */
@@ -1445,6 +1477,13 @@ export default function DeepBrush() {
                 className="flex-1 rounded-md border border-white/10 px-2 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
               >
                 Recalculer le plan
+              </button>
+              <button
+                onClick={runDepth}
+                disabled={!hasScene || depthBusy}
+                className="flex-1 rounded-md border border-white/10 px-2 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
+              >
+                {depthBusy ? 'Profondeur…' : 'Profondeur IA'}
               </button>
               <button
                 onClick={refitDecal}
