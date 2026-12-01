@@ -380,7 +380,11 @@ export function detectPlane(data, w, h) {
       consider({ score: vp.score * 0.5 + L.cnt, dA: vp.dir, dB: hdir, famA: vp.mem, famB: [L], single: true });
     }
   }
-  if (!best) return { ok: false, reason: 'Pas de plan cohérent dans cette image : placez le motif à la main.' };
+  // Points de fuite candidats (pixels), même si aucun plan complet n'est retenu :
+  // ils servent de point de départ à la poignée « Point de fuite ».
+  const vpCandidates = top.slice(0, 3).map((vp) => ({ x: vp.v[0] / vp.v[2], y: vp.v[1] / vp.v[2], score: vp.score }))
+    .filter((c) => Number.isFinite(c.x) && Number.isFinite(c.y) && Math.abs(c.x) < 4 * w && Math.abs(c.y) < 4 * h);
+  if (!best) return { ok: false, vpCandidates, reason: 'Pas de plan cohérent dans cette image : placez le motif à la main.' };
 
   const dA = best.dA;
   const dB = best.dB;

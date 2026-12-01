@@ -830,6 +830,7 @@ export default function DeepBrush() {
     scene.guides = { h: [], v: [] };
     setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg, weak: !!det.weak } : { ok: false, error: det.reason });
     sceneRef.current = scene;
+    suggestVp(scene, det);
     decalRef.current = null;
     setHasDecal(false);
     undoRef.current = [];
@@ -916,6 +917,7 @@ export default function DeepBrush() {
     sc.autoPlane = det.ok ? det : null;
     if (!hasGuidePlane(sc)) sc.plane = sc.autoPlane;
     setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg, weak: !!det.weak } : { ok: false, error: det.reason });
+    if (!det.ok) suggestVp(sc, det);
     scheduleRender();
   };
 
@@ -937,6 +939,16 @@ export default function DeepBrush() {
     } else {
       setPlaneInfo({ ok: false, error: det.reason });
     }
+  };
+
+  /** Pas de plan automatique : on propose le meilleur point de fuite trouvé, à corriger à la poignée. */
+  const suggestVp = (sc, det) => {
+    const c = det.vpCandidates?.[0];
+    if (!c) return;
+    sc.vp = { x: c.x, y: c.y };
+    updateVp(sc);
+    setPlaneInfo({ ok: true, tilt: sc.plane.tiltDeg, weak: true });
+    setMessage('Point de fuite suggéré : glissez la poignée sur le point où convergent les joints.');
   };
 
   /** Plan recalculé à partir du point de fuite placé à la main. */
