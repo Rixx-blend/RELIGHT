@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { detectPlane, jacobianAt, planeCorners, planeFromGuides, planeGridLines } from '../lib/plane.js';
+import { detectPlane, jacobianAt, planeCorners, planeFromGuides, planeFromVanishing, planeGridLines } from '../lib/plane.js';
 
 // Mode « Deep Brush » : peinture, motifs, lumière, texte et images plaqués selon le relief.
 // Tout est calculé dans le navigateur (Canvas 2D), sans API ni modèle externe.
@@ -13,6 +13,7 @@ const TOOLS = [
   { id: 'warp', label: 'Motif (tampon)', hint: 'Le tampon se courbe selon le relief.' },
   { id: 'light', label: 'Lumière', hint: 'La lumière n’éclaire que les faces tournées vers elle.' },
   { id: 'guide', label: 'Lignes de fuite', hint: 'Glissez une ligne sur une arête du mur (joint, toit, bord). Deux lignes minimum par famille.' },
+  { id: 'vp', label: 'Point de fuite', hint: 'Glissez le point de fuite là où les joints horizontaux convergent. Le plan se recalcule.' },
   { id: 'decal', label: 'Texte / image', hint: 'Glissez les coins pour suivre la perspective. Glissez à l’intérieur pour déplacer.' },
   { id: 'maskbrush', label: 'Pinceau de masque', hint: 'Peignez les zones à protéger (ciel, fenêtre). Mode « Retirer » pour lever une protection.' },
   { id: 'exclude', label: 'Premier plan (couleur)', hint: 'Cliquez un sujet d’une couleur proche pour le protéger (Maj + clic : retirer).' },
@@ -584,6 +585,21 @@ function drawDecalOverlay(ctx, d, canvas) {
 const hasGuidePlane = (sc) => !!sc.guidePlane;
 
 /** Lignes tracées à la main (segments), en vert pour l'horizontal et en bleu pour le vertical. */
+function drawVp(ctx, sc) {
+  const { x, y } = sc.vp;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, 9, 0, Math.PI * 2);
+  ctx.moveTo(x - 16, y);
+  ctx.lineTo(x + 16, y);
+  ctx.moveTo(x, y - 16);
+  ctx.lineTo(x, y + 16);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawGuides(ctx, sc, canvas, temp) {
   const g = sc.guides;
   if (!g) return;
@@ -708,6 +724,7 @@ export default function DeepBrush() {
   const [showGrid, setShowGrid] = useState(true);
   const [guideFamily, setGuideFamily] = useState('h'); // 'h' horizontale, 'v' verticale
   const guideDragRef = useRef(null);
+  const vpDragRef = useRef(false);
   const [undoCount, setUndoCount] = useState(0);
   const [message, setMessage] = useState('');
 
@@ -731,6 +748,7 @@ export default function DeepBrush() {
     ctx.putImageData(sc.out, 0, 0);
     if (s.showGrid && sc.plane && (!sc.plane.weak || sc.guidePlane) && v === 'result') drawPlaneOverlay(ctx, sc, canvas);
     if (v === 'result') drawGuides(ctx, sc, canvas, guideDragRef.current);
+    if (v === 'result' && sc.vp) drawVp(ctx, sc);
     if (d && s.tool === 'decal' && v === 'result') drawDecalOverlay(ctx, d, canvas);
   }, []);
 
@@ -874,9 +892,22 @@ export default function DeepBrush() {
     }
   };
 
+  /** Plan recalculé à partir du point de fuite placé à la main. */
+  const updateVp = (sc) => {
+    const det = planeFromVanishing(sc.vp, sc.w, sc.h);
+    if (det.ok) {
+      sc.plane = det;
+      sc.guidePlane = true;
+      setPlaneInfo({ ok: true, tilt: det.tiltDeg, manual: true });
+    } else {
+      setPlaneInfo({ ok: false, error: det.reason });
+    }
+  };
+
   const clearGuides = () => {
     const sc = sceneRef.current;
     if (!sc) return;
+    sc.vp = null;
     sc.guides = { h: [], v: [] };
     sc.guidePlane = false;
     sc.plane = sc.autoPlane;
@@ -1106,6 +1137,15 @@ export default function DeepBrush() {
     if (ix < 0 || iy < 0 || ix >= sc.w || iy >= sc.h) return;
     const canvas = canvasRef.current;
 
+    if (tool === 'vp') {
+      sc.vp = { x, y };
+      vpDragRef.current = true;
+      canvas.setPointerCapture(e.pointerId);
+      updateVp(sc);
+      scheduleRender();
+      return;
+    }
+
     if (tool === 'guide') {
       guideDragRef.current = { x1: x, y1: y, x2: x, y2: y, family: settingsRef.current.guideFamily };
       canvas.setPointerCapture(e.pointerId);
@@ -1148,6 +1188,15 @@ export default function DeepBrush() {
   };
 
   const onPointerMove = (e) => {
+    if (vpDragRef.current) {
+      const sc = sceneRef.current;
+      if (!sc) return;
+      const { x, y } = toScene(e);
+      sc.vp = { x, y };
+      updateVp(sc);
+      scheduleRender();
+      return;
+    }
     if (guideDragRef.current) {
       const { x, y } = toScene(e);
       guideDragRef.current.x2 = x;
@@ -1178,6 +1227,7 @@ export default function DeepBrush() {
   };
 
   const endStroke = () => {
+    vpDragRef.current = false;
     const sc = sceneRef.current;
     const gd = guideDragRef.current;
     if (gd && sc) {

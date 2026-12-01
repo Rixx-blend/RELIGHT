@@ -495,6 +495,18 @@ function vanishingFromSegments(segs) {
 }
 
 /**
+ * Plan à partir d'un point de fuite (vp, en pixels de l'image) : c'est la direction
+ * horizontale du mur. Hypothèse : appareil à l'horizontale, verticales restées verticales.
+ */
+export function planeFromVanishing(vp, w, h) {
+  const f = Math.max(w, h);
+  const Ki = [1 / f, 0, -(w / 2) / f, 0, 1 / f, -(h / 2) / f, 0, 0, 1];
+  const dH = norm3(mulMV(Ki, [vp.x, vp.y, 1]));
+  const dV = [0, 1, 0];
+  return planeFromDirs(dH, dV, dH, w, h, [], []);
+}
+
+/**
  * Plan tracé à la main : segments horizontaux (hSegs) et verticaux (vSegs) du mur.
  * Chaque famille doit avoir au moins 2 segments, non parallèles entre elles.
  */
