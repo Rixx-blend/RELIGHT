@@ -349,10 +349,10 @@ export function detectPlane(data, w, h) {
   }
   const top = uniq.slice(0, 25);
 
-  // Hypothèses de plan, à inclinaison plausible (3° à 70°) ; on garde la plus soutenue.
+  // Hypothèses de plan, à inclinaison plausible (3° à 60°) ; on garde la plus soutenue.
   const plausible = (nn) => {
     const tilt = Math.acos(Math.min(1, Math.abs(nn[2]))) / DEG;
-    return tilt >= 3 && tilt <= 70;
+    return tilt >= 3 && tilt <= 60;
   };
   let best = null;
   const consider = (c) => {
