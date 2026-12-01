@@ -727,7 +727,7 @@ export default function DeepBrush() {
     compose(sc, v, { keep: s.keep, relief: s.relief, decal: dec });
     const ctx = canvas.getContext('2d');
     ctx.putImageData(sc.out, 0, 0);
-    if (s.showGrid && sc.plane && v === 'result') drawPlaneOverlay(ctx, sc, canvas);
+    if (s.showGrid && sc.plane && (!sc.plane.weak || sc.guidePlane) && v === 'result') drawPlaneOverlay(ctx, sc, canvas);
     if (v === 'result') drawGuides(ctx, sc, canvas, guideDragRef.current);
     if (d && s.tool === 'decal' && v === 'result') drawDecalOverlay(ctx, d, canvas);
   }, []);
@@ -759,7 +759,7 @@ export default function DeepBrush() {
     scene.autoPlane = det.ok ? det : null;
     scene.plane = scene.autoPlane;
     scene.guides = { h: [], v: [] };
-    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg } : { ok: false, error: det.reason });
+    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg, weak: !!det.weak } : { ok: false, error: det.reason });
     sceneRef.current = scene;
     decalRef.current = null;
     setHasDecal(false);
@@ -846,7 +846,7 @@ export default function DeepBrush() {
     const det = detectPlane(sc.base, sc.w, sc.h);
     sc.autoPlane = det.ok ? det : null;
     if (!hasGuidePlane(sc)) sc.plane = sc.autoPlane;
-    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg } : { ok: false, error: det.reason });
+    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg, weak: !!det.weak } : { ok: false, error: det.reason });
     scheduleRender();
   };
 
@@ -877,7 +877,7 @@ export default function DeepBrush() {
     sc.guidePlane = false;
     sc.plane = sc.autoPlane;
     setPlaneInfo(sc.autoPlane
-      ? { ok: true, tilt: sc.autoPlane.tiltDeg }
+      ? { ok: true, tilt: sc.autoPlane.tiltDeg, weak: !!sc.autoPlane.weak }
       : { ok: false, error: 'Lignes effacées. Tracez-en à la main ou recalculez le plan.' });
     scheduleRender();
   };
@@ -1401,7 +1401,7 @@ export default function DeepBrush() {
             <p className="text-[11px] uppercase tracking-wider text-neutral-500">Plan de surface</p>
             <p className="text-xs leading-relaxed text-neutral-400">
               {planeInfo?.ok
-                ? `${planeInfo.manual ? 'Plan tracé à la main' : 'Plan détecté'} · angle du mur ${Math.round(planeInfo.tilt)}°`
+                ? `${planeInfo.manual ? 'Plan tracé à la main' : planeInfo.weak ? 'Plan incertain (une seule famille de lignes), tracez 2 lignes par famille' : 'Plan détecté'} · angle du mur ${Math.round(planeInfo.tilt)}°`
                 : planeInfo?.error ?? 'Importez une photo pour détecter le plan.'}
             </p>
             <label className="flex items-center gap-2 text-xs text-neutral-300">

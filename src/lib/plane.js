@@ -390,7 +390,10 @@ export function detectPlane(data, w, h) {
   const hz = (d) => Math.abs(d[0]) / (Math.abs(d[0]) + Math.abs(d[1]) + 1e-9);
   const dH = best.single ? dB : hz(dA) >= hz(dB) ? dA : dB;
 
-  return planeFromDirs(dA, dB, dH, w, h, famA, famB);
+  const plane = planeFromDirs(dA, dB, dH, w, h, famA, famB);
+  // Un seul point de fuite = plan peu fiable (arêtes isolées) : signalé à l'interface.
+  if (plane.ok) plane.weak = !!best.single;
+  return plane;
 }
 
 
