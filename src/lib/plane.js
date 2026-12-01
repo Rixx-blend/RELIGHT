@@ -554,11 +554,18 @@ export function planeCorners(plane, sc, aspect, widthFrac = 0.4) {
     if (!isFinite(width) || width < 1e-9) return null;
     hw *= (widthFrac * sc.w) / width;
   }
-  const corners = build(hw);
-  if (!corners.every(([x, y]) => isFinite(x) && isFinite(y))) return null;
-  if (corners.some(([x, y]) => Math.abs(x) > 6 * sc.w || Math.abs(y) > 6 * sc.h)) return null;
-  if (!convexQuad(corners)) return null;
-  return { corners, step: 2 * hw };
+  const raw = build(hw);
+  if (!raw.every(([x, y]) => isFinite(x) && isFinite(y))) return null;
+  if (raw.some(([x, y]) => Math.abs(x) > 6 * sc.w || Math.abs(y) > 6 * sc.h)) return null;
+  if (!convexQuad(raw)) return null;
+  // Ordre image : haut-gauche, haut-droite, bas-droite, bas-gauche. Ainsi le texte reste droit,
+  // quelle que soit l'orientation du plan (sinon il apparaît à l'envers ou en miroir).
+  const tl = raw.reduce((m, p) => (p[0] + p[1] < m[0] + m[1] ? p : m));
+  const br = raw.reduce((m, p) => (p[0] + p[1] > m[0] + m[1] ? p : m));
+  const rest = raw.filter((p) => p !== tl && p !== br);
+  const tr = rest[0][0] - rest[0][1] > rest[1][0] - rest[1][1] ? rest[0] : rest[1];
+  const bl = tr === rest[0] ? rest[1] : rest[0];
+  return { corners: [tl, tr, br, bl], step: 2 * hw };
 }
 
 /** Lignes de la grille du plan, en coordonnées image (polylignes), pour l'affichage. */
