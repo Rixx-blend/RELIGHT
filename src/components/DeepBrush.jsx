@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { detectPlane, jacobianAt, planeCorners, planeFromGuides, planeGridLines } from '../lib/plane.js';
 
 // Mode « Deep Brush » : peinture, motifs, lumière, texte et images plaqués selon le relief.
 // Tout est calculé dans le navigateur (Canvas 2D), sans API ni modèle externe.
@@ -11,6 +12,7 @@ const TOOLS = [
   { id: 'paint', label: 'Peinture', hint: 'La couleur suit les ombres et s’assombrit dans les creux.' },
   { id: 'warp', label: 'Motif (tampon)', hint: 'Le tampon se courbe selon le relief.' },
   { id: 'light', label: 'Lumière', hint: 'La lumière n’éclaire que les faces tournées vers elle.' },
+  { id: 'guide', label: 'Lignes de fuite', hint: 'Glissez une ligne sur une arête du mur (joint, toit, bord). Deux lignes minimum par famille.' },
   { id: 'decal', label: 'Texte / image', hint: 'Glissez les coins pour suivre la perspective. Glissez à l’intérieur pour déplacer.' },
   { id: 'maskbrush', label: 'Pinceau de masque', hint: 'Peignez les zones à protéger (ciel, fenêtre). Mode « Retirer » pour lever une protection.' },
   { id: 'exclude', label: 'Premier plan (couleur)', hint: 'Cliquez un sujet d’une couleur proche pour le protéger (Maj + clic : retirer).' },
@@ -204,6 +206,16 @@ function analyze(imageData) {
       ny[i] = vy / len;
       nz[i] = 1 / len;
     }
+  }
+
+  // Lissage des normales : le grain de la pierre ne doit pas disperser le motif ni les ombres.
+  const snx = boxBlur(nx, w, h, 2);
+  const sny = boxBlur(ny, w, h, 2);
+  for (let i = 0; i < n; i++) {
+    const L = Math.sqrt(snx[i] * snx[i] + sny[i] * sny[i] + 1);
+    nx[i] = snx[i] / L;
+    ny[i] = sny[i] / L;
+    nz[i] = 1 / L;
   }
 
   return {
@@ -535,10 +547,12 @@ function compose(sc, view, o) {
         const p = i * 4;
         const sh = (1 - o.keep + o.keep * shade[i]) * reliefFactor(nz[i], o.relief);
         const a = tmp[3];
+        // Le motif est modulé par l'éclairage (pas de lumière dure) : le blanc reste lisible.
+        const lit = 0.35 + 0.65 * clamp(sh, 0, 1);
         for (let c = 0; c < 3; c++) {
           const bv = ob[p + c] / 255;
-          const sv = clamp((tmp[c] / 255) * sh, 0, 1);
-          ob[p + c] = (bv * (1 - a) + a * hardLight(bv, sv)) * 255;
+          const target = clamp((tmp[c] / 255) * lit, 0, 1);
+          ob[p + c] = (bv * (1 - a) + a * target) * 255;
         }
       }
     }
@@ -562,6 +576,70 @@ function drawDecalOverlay(ctx, d, canvas) {
     ctx.fill();
     ctx.stroke();
   });
+  ctx.restore();
+}
+
+/** Le plan courant vient-il des lignes tracées à la main ? */
+const hasGuidePlane = (sc) => !!sc.guidePlane;
+
+/** Lignes tracées à la main (segments), en vert pour l'horizontal et en bleu pour le vertical. */
+function drawGuides(ctx, sc, canvas, temp) {
+  const g = sc.guides;
+  if (!g) return;
+  const lw = Math.max(1.5, canvas.width / 500);
+  ctx.save();
+  ctx.lineWidth = lw;
+  const segs = [
+    ...g.h.map((s) => [s, '#34d399']),
+    ...g.v.map((s) => [s, '#60a5fa']),
+  ];
+  if (temp) segs.push([temp, temp.family === 'h' ? '#6ee7b7' : '#93c5fd']);
+  for (const [s, color] of segs) {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(s.x1, s.y1);
+    ctx.lineTo(s.x2, s.y2);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(s.x1, s.y1, lw * 2, 0, Math.PI * 2);
+    ctx.arc(s.x2, s.y2, lw * 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Affiche les lignes de fuite détectées (vert, bleu) et la grille du plan. */
+function drawPlaneOverlay(ctx, sc, canvas) {
+  const p = sc.plane;
+  const maxDim = Math.max(canvas.width, canvas.height);
+  ctx.save();
+  ctx.lineWidth = Math.max(1, canvas.width / 900);
+  const families = [
+    [p.families.a, '#34d399'],
+    [p.families.b, '#60a5fa'],
+  ];
+  ctx.globalAlpha = 0.35;
+  for (const [lines, color] of families) {
+    ctx.strokeStyle = color;
+    for (const L of lines) {
+      const x0 = L.nx * L.d;
+      const y0 = L.ny * L.d;
+      const tx = -L.ny;
+      const ty = L.nx;
+      ctx.beginPath();
+      ctx.moveTo(x0 - tx * 2 * maxDim, y0 - ty * 2 * maxDim);
+      ctx.lineTo(x0 + tx * 2 * maxDim, y0 + ty * 2 * maxDim);
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 0.6;
+  ctx.strokeStyle = '#f0abfc';
+  for (const poly of planeGridLines(p, sc, 10)) {
+    ctx.beginPath();
+    poly.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -622,8 +700,12 @@ export default function DeepBrush() {
   const [decalFont, setDecalFont] = useState('sans');
   const [decalColor, setDecalColor] = useState('#ffffff');
   const [decalOpacity, setDecalOpacity] = useState(1);
-  const [fold, setFold] = useState(0.5);
+  const [fold, setFold] = useState(0.3);
   const [hasDecal, setHasDecal] = useState(false);
+  const [planeInfo, setPlaneInfo] = useState(null); // { ok, tilt } ou { ok: false, error }
+  const [showGrid, setShowGrid] = useState(true);
+  const [guideFamily, setGuideFamily] = useState('h'); // 'h' horizontale, 'v' verticale
+  const guideDragRef = useRef(null);
   const [undoCount, setUndoCount] = useState(0);
   const [message, setMessage] = useState('');
 
@@ -631,7 +713,7 @@ export default function DeepBrush() {
   const settingsRef = useRef({});
   settingsRef.current = {
     tool, view, holdOriginal, text, color, lightColor, size, opacity, hardness, deform,
-    keep, relief, tolerance, maskMode, decalColor, decalOpacity, fold,
+    keep, relief, tolerance, maskMode, decalColor, decalOpacity, fold, showGrid, guideFamily,
   };
 
   const renderNow = useCallback(() => {
@@ -645,6 +727,8 @@ export default function DeepBrush() {
     compose(sc, v, { keep: s.keep, relief: s.relief, decal: dec });
     const ctx = canvas.getContext('2d');
     ctx.putImageData(sc.out, 0, 0);
+    if (s.showGrid && sc.plane && v === 'result') drawPlaneOverlay(ctx, sc, canvas);
+    if (v === 'result') drawGuides(ctx, sc, canvas, guideDragRef.current);
     if (d && s.tool === 'decal' && v === 'result') drawDecalOverlay(ctx, d, canvas);
   }, []);
 
@@ -655,7 +739,7 @@ export default function DeepBrush() {
 
   useEffect(() => {
     scheduleRender();
-  }, [view, holdOriginal, keep, relief, decalColor, decalOpacity, fold, tool, ready, scheduleRender]);
+  }, [view, holdOriginal, keep, relief, decalColor, decalOpacity, fold, tool, showGrid, ready, scheduleRender]);
 
   /** Charge une photo comme nouvelle scène. */
   const loadSource = useCallback((src) => {
@@ -669,7 +753,14 @@ export default function DeepBrush() {
     tmp.height = h;
     const tctx = tmp.getContext('2d');
     tctx.drawImage(src, 0, 0, w, h);
-    sceneRef.current = analyze(tctx.getImageData(0, 0, w, h));
+    const scene = analyze(tctx.getImageData(0, 0, w, h));
+    // Détection automatique du plan dès l'ouverture de la photo.
+    const det = detectPlane(scene.base, w, h);
+    scene.autoPlane = det.ok ? det : null;
+    scene.plane = scene.autoPlane;
+    scene.guides = { h: [], v: [] };
+    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg } : { ok: false, error: det.reason });
+    sceneRef.current = scene;
     decalRef.current = null;
     setHasDecal(false);
     undoRef.current = [];
@@ -694,11 +785,17 @@ export default function DeepBrush() {
     if (prev) {
       corners = prev.corners.map((c) => [c[0], c[1]]);
     } else {
-      const cx = sc.w / 2;
-      const cy = sc.h / 2;
-      const hw = sc.w * 0.18;
-      const hh = hw * (tex.h / tex.w);
-      corners = [[cx - hw, cy - hh], [cx + hw, cy - hh], [cx + hw, cy + hh], [cx - hw, cy + hh]];
+      // Par défaut, le motif se cale sur le plan du mur détecté ; sinon, au centre.
+      const auto = sc.plane ? planeCorners(sc.plane, sc, tex.h / tex.w) : null;
+      if (auto) {
+        corners = auto.corners;
+      } else {
+        const cx = sc.w / 2;
+        const cy = sc.h / 2;
+        const hw = sc.w * 0.18;
+        const hh = hw * (tex.h / tex.w);
+        corners = [[cx - hw, cy - hh], [cx + hw, cy - hh], [cx + hw, cy + hh], [cx - hw, cy + hh]];
+      }
     }
     decalRef.current = setupDecal({ kind, tex, corners, color: null }, sc);
     setHasDecal(true);
@@ -741,6 +838,64 @@ export default function DeepBrush() {
   };
 
   const loadDemo = (kind) => loadSource(makeDemo(kind, 960, 640));
+
+  /** Relance la détection du plan sur la photo courante. */
+  const detectNow = () => {
+    const sc = sceneRef.current;
+    if (!sc) return;
+    const det = detectPlane(sc.base, sc.w, sc.h);
+    sc.autoPlane = det.ok ? det : null;
+    if (!hasGuidePlane(sc)) sc.plane = sc.autoPlane;
+    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg } : { ok: false, error: det.reason });
+    scheduleRender();
+  };
+
+  /** Recalcule le plan à partir des lignes tracées à la main, dès qu'il y en a assez. */
+  const updateGuidePlane = (sc) => {
+    const g = sc.guides;
+    if (!g) return;
+    if (g.h.length < 2 || g.v.length < 2) {
+      if (!hasGuidePlane(sc)) {
+        setPlaneInfo({ ok: false, error: `Lignes tracées : horizontales ${g.h.length}/2, verticales ${g.v.length}/2.` });
+      }
+      return;
+    }
+    const det = planeFromGuides(g.h, g.v, sc.w, sc.h);
+    if (det.ok) {
+      sc.plane = det;
+      sc.guidePlane = true;
+      setPlaneInfo({ ok: true, tilt: det.tiltDeg, manual: true });
+    } else {
+      setPlaneInfo({ ok: false, error: det.reason });
+    }
+  };
+
+  const clearGuides = () => {
+    const sc = sceneRef.current;
+    if (!sc) return;
+    sc.guides = { h: [], v: [] };
+    sc.guidePlane = false;
+    sc.plane = sc.autoPlane;
+    setPlaneInfo(sc.autoPlane
+      ? { ok: true, tilt: sc.autoPlane.tiltDeg }
+      : { ok: false, error: 'Lignes effacées. Tracez-en à la main ou recalculez le plan.' });
+    scheduleRender();
+  };
+
+  /** Recale le motif courant sur le plan détecté (perspective du mur). */
+  const refitDecal = () => {
+    const sc = sceneRef.current;
+    const d = decalRef.current;
+    if (!sc || !d || !sc.plane) return;
+    const auto = planeCorners(sc.plane, sc, d.tex.h / d.tex.w);
+    if (!auto) {
+      setMessage('Plan trop incliné pour caler le motif.');
+      return;
+    }
+    d.corners = auto.corners;
+    setupDecal(d, sc);
+    scheduleRender();
+  };
 
   /** Texte : ajouté ou mis à jour sur le motif courant. */
   const updateText = (value) => {
@@ -843,6 +998,9 @@ export default function DeepBrush() {
     const lrgb = hexToRgb(s.lightColor);
     const exp = 1 + (1 - s.hardness) * 3;
     const stamp = strokeRef.current;
+    // Sur un plan détecté, le tampon est déformé par la perspective locale du mur.
+    const J = sc.plane ? jacobianAt(sc.plane.H, x, y) : null;
+    const ws = J && Math.abs(J.det) > 1e-12 ? r * Math.sqrt(Math.abs(J.det)) : r;
 
     for (let py = y0; py <= y1; py++) {
       for (let px = x0; px <= x1; px++) {
@@ -870,8 +1028,10 @@ export default function DeepBrush() {
         } else if (s.tool === 'light') {
           over(sc.light, idx, lrgb, a);
         } else if (s.tool === 'warp' && stamp) {
-          const u = (dx - sc.nx[idx] * s.deform * r * 2.5) / r;
-          const v = (dy - sc.ny[idx] * s.deform * r * 2.5) / r;
+          const ox = dx - sc.nx[idx] * s.deform * r * 2.5;
+          const oy = dy - sc.ny[idx] * s.deform * r * 2.5;
+          const u = J ? (J.a * ox + J.b * oy) / ws : ox / r;
+          const v = J ? (J.c * ox + J.d * oy) / ws : oy / r;
           if (Math.abs(u) > 1 || Math.abs(v) > 1) continue;
           const tx = Math.round((u * 0.5 + 0.5) * (stamp.S - 1));
           const ty = Math.round((v * 0.5 + 0.5) * (stamp.S - 1));
@@ -914,6 +1074,13 @@ export default function DeepBrush() {
     if (ix < 0 || iy < 0 || ix >= sc.w || iy >= sc.h) return;
     const canvas = canvasRef.current;
 
+    if (tool === 'guide') {
+      guideDragRef.current = { x1: x, y1: y, x2: x, y2: y, family: settingsRef.current.guideFamily };
+      canvas.setPointerCapture(e.pointerId);
+      scheduleRender();
+      return;
+    }
+
     if (tool === 'decal') {
       const d = decalRef.current;
       if (!d) return;
@@ -949,6 +1116,13 @@ export default function DeepBrush() {
   };
 
   const onPointerMove = (e) => {
+    if (guideDragRef.current) {
+      const { x, y } = toScene(e);
+      guideDragRef.current.x2 = x;
+      guideDragRef.current.y2 = y;
+      scheduleRender();
+      return;
+    }
     const drag = decalDragRef.current;
     if (drag) {
       const d = decalRef.current;
@@ -972,6 +1146,18 @@ export default function DeepBrush() {
   };
 
   const endStroke = () => {
+    const sc = sceneRef.current;
+    const gd = guideDragRef.current;
+    if (gd && sc) {
+      guideDragRef.current = null;
+      const len = Math.hypot(gd.x2 - gd.x1, gd.y2 - gd.y1);
+      if (len > 12) {
+        const seg = { x1: gd.x1, y1: gd.y1, x2: gd.x2, y2: gd.y2 };
+        sc.guides[gd.family].push(seg);
+        updateGuidePlane(sc);
+      }
+      scheduleRender();
+    }
     drawingRef.current = false;
     decalDragRef.current = null;
     strokeRef.current = null;
@@ -1209,6 +1395,65 @@ export default function DeepBrush() {
                 className="w-full rounded-md border border-white/10 bg-neutral-900 px-2 py-1.5 text-sm outline-none focus:border-violet-500"
               />
             </label>
+          </section>
+
+          <section className="space-y-3">
+            <p className="text-[11px] uppercase tracking-wider text-neutral-500">Plan de surface</p>
+            <p className="text-xs leading-relaxed text-neutral-400">
+              {planeInfo?.ok
+                ? `${planeInfo.manual ? 'Plan tracé à la main' : 'Plan détecté'} · angle du mur ${Math.round(planeInfo.tilt)}°`
+                : planeInfo?.error ?? 'Importez une photo pour détecter le plan.'}
+            </p>
+            <label className="flex items-center gap-2 text-xs text-neutral-300">
+              <input
+                type="checkbox"
+                checked={showGrid}
+                onChange={(e) => setShowGrid(e.target.checked)}
+                className="accent-violet-500"
+              />
+              Afficher les lignes de fuite et la grille
+            </label>
+            <div className="flex gap-1">
+              {[['h', 'Horizontale'], ['v', 'Verticale']].map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => setGuideFamily(id)}
+                  className={`flex-1 rounded-md px-2 py-1.5 text-xs ${
+                    guideFamily === id ? 'bg-violet-600 text-white' : 'border border-white/10 text-neutral-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] leading-relaxed text-neutral-500">
+              Outil « Lignes de fuite » : tracez 2 lignes par famille sur les arêtes du mur (joints, toit, bord). Le plan se calcule à mesure.
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={clearGuides}
+                disabled={!hasScene}
+                className="flex-1 rounded-md border border-white/10 px-2 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
+              >
+                Effacer les lignes
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={detectNow}
+                disabled={!hasScene}
+                className="flex-1 rounded-md border border-white/10 px-2 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
+              >
+                Recalculer le plan
+              </button>
+              <button
+                onClick={refitDecal}
+                disabled={!hasDecal || !planeInfo?.ok}
+                className="flex-1 rounded-md border border-white/10 px-2 py-1.5 text-xs hover:bg-white/5 disabled:opacity-40"
+              >
+                Caler le motif
+              </button>
+            </div>
           </section>
 
           <section className="space-y-3">
