@@ -1011,9 +1011,15 @@ export default function DeepBrush() {
     const sc = sceneRef.current;
     const d = decalRef.current;
     if (!sc || !d || !sc.plane) return;
-    const auto = planeCorners(sc.plane, sc, d.tex.h / d.tex.w);
+    // Largeur par défaut d'abord ; si le plan la refuse, on essaie des largeurs plus petites
+    // plutôt que de laisser le texte à son ancien emplacement.
+    let auto = null;
+    for (const frac of [0.4, 0.25, 0.15]) {
+      auto = planeCorners(sc.plane, sc, d.tex.h / d.tex.w, frac);
+      if (auto) break;
+    }
     if (!auto) {
-      setMessage('Plan trop incliné pour caler le motif.');
+      setMessage('Plan trop incliné pour caler le motif : déplacez le point de fuite.');
       return;
     }
     d.corners = auto.corners;
