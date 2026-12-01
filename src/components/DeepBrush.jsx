@@ -8,6 +8,15 @@ const MAX_SIDE = 960; // résolution de travail : garde le rendu fluide
 const UNDO_LIMIT = 15;
 const TEX_MAX = 1024; // taille max des textures plaquées
 
+const BRUSH_TOOLS = new Set(['paint', 'warp', 'light', 'maskbrush', 'erase']);
+
+/** Distance dans le plan du mur (normalisée à aire constante) pour un décalage image (dx, dy). */
+function brushMetric(J, dx, dy) {
+  const pu = J.a * dx + J.b * dy;
+  const pv = J.c * dx + J.d * dy;
+  return Math.hypot(pu, pv) / Math.sqrt(Math.abs(J.det));
+}
+
 const TOOLS = [
   { id: 'paint', label: 'Peinture', hint: 'La couleur suit les ombres et s’assombrit dans les creux.' },
   { id: 'warp', label: 'Motif (tampon)', hint: 'Le tampon se courbe selon le relief.' },
@@ -796,6 +805,8 @@ export default function DeepBrush() {
   const [guideFamily, setGuideFamily] = useState('h'); // 'h' horizontale, 'v' verticale
   const guideDragRef = useRef(null);
   const vpDragRef = useRef(false);
+  const hoverRef = useRef(null); // position du curseur sur la scène, pour le contour du pinceau
+  const overlayRef = useRef(null);
   // Débogage (lecture seule) : coins du motif et point de fuite, pour les tests.
   useEffect(() => {
     window.__deepBrush = {
@@ -1168,7 +1179,7 @@ export default function DeepBrush() {
       for (let px = x0; px <= x1; px++) {
         const dx = px - x;
         const dy = py - y;
-        const d = Math.sqrt(dx * dx + dy * dy);
+        const d = J ? brushMetric(J, dx, dy) : Math.sqrt(dx * dx + dy * dy);
         if (d > r) continue;
         const idx = py * sc.w + px;
 
@@ -1286,7 +1297,50 @@ export default function DeepBrush() {
     strokeTo(x, y);
   };
 
+  /** Contour du pinceau, dessiné sur un calque séparé : suit la perspective du plan et la taille. */
+  const drawBrushRing = () => {
+    const overlay = overlayRef.current;
+    const canvas = canvasRef.current;
+    if (!overlay || !canvas) return;
+    if (overlay.width !== canvas.width || overlay.height !== canvas.height) {
+      overlay.width = canvas.width;
+      overlay.height = canvas.height;
+    }
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    const sc = sceneRef.current;
+    const hv = hoverRef.current;
+    const s = settingsRef.current;
+    if (!sc || !hv || !BRUSH_TOOLS.has(s.tool)) return;
+    const r = s.size / 2;
+    const J = sc.plane ? jacobianAt(sc.plane.H, hv.x, hv.y) : null;
+    const planar = J && Math.abs(J.det) > 1e-12;
+    const R = planar ? r * Math.sqrt(Math.abs(J.det)) : r;
+    const pts = [];
+    for (let k = 0; k <= 48; k++) {
+      const t = (k / 48) * Math.PI * 2;
+      const cu = R * Math.cos(t);
+      const cv = R * Math.sin(t);
+      // Cercle du plan du mur ramené dans l'image : ellipse en perspective (même empreinte que le pinceau).
+      const ox = planar ? (J.d * cu - J.b * cv) / J.det : cu;
+      const oy = planar ? (-J.c * cu + J.a * cv) / J.det : cv;
+      pts.push([hv.x + ox, hv.y + oy]);
+    }
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.stroke();
+  };
+
   const onPointerMove = (e) => {
+    if (!vpDragRef.current && !guideDragRef.current && !decalDragRef.current && !drawingRef.current) {
+      hoverRef.current = toScene(e);
+      drawBrushRing();
+    }
     if (vpDragRef.current) {
       const sc = sceneRef.current;
       if (!sc) return;
@@ -1533,15 +1587,26 @@ export default function DeepBrush() {
               Choisissez une scène de test, importez une photo, ou glissez-la ici.
             </div>
           )}
-          <canvas
-            ref={canvasRef}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={endStroke}
-            onPointerCancel={endStroke}
-            style={{ touchAction: 'none' }}
-            className={`max-h-[72vh] max-w-full rounded-lg shadow-2xl ${hasScene ? 'cursor-crosshair' : 'hidden'}`}
-          />
+          <div className="relative inline-block max-h-[72vh] max-w-full">
+            <canvas
+              ref={canvasRef}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={endStroke}
+              onPointerCancel={endStroke}
+              onPointerLeave={() => {
+                hoverRef.current = null;
+                drawBrushRing();
+              }}
+              style={{ touchAction: 'none' }}
+              className={`block max-h-[72vh] max-w-full rounded-lg shadow-2xl ${hasScene ? 'cursor-crosshair' : 'hidden'}`}
+            />
+            <canvas
+              ref={overlayRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full rounded-lg"
+            />
+          </div>
           {message && <p className="text-xs text-rose-400">{message}</p>}
           <p className="text-center text-[11px] text-neutral-500">
             {hasScene ? activeTool?.hint : 'Aucune image chargée.'}
