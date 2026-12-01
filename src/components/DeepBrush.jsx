@@ -178,6 +178,44 @@ function boxBlur(src, w, h, r) {
 }
 
 /** Luminance, carte d'ombres (basses et hautes fréquences) et normales (Sobel). */
+/** Pente moyenne des normales lissées (|nx|+|ny|) pour un gain K : sert à caler la profondeur sur la luminance. */
+function normalSpread(g, w, h, K) {
+  const n = w * h;
+  const nx = new Float32Array(n);
+  const ny = new Float32Array(n);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const gx = -g[i - w - 1] + g[i - w + 1] - 2 * g[i - 1] + 2 * g[i + 1] - g[i + w - 1] + g[i + w + 1];
+      const gy = -g[i - w - 1] - 2 * g[i - w] - g[i - w + 1] + g[i + w - 1] + 2 * g[i + w] + g[i + w + 1];
+      const vx = -gx * K;
+      const vy = -gy * K;
+      const len = Math.sqrt(vx * vx + vy * vy + 1);
+      nx[i] = vx / len;
+      ny[i] = vy / len;
+    }
+  }
+  // Même lissage que les normales finales : c'est lui qui atténue la luminance.
+  const snx = boxBlur(nx, w, h, 2);
+  const sny = boxBlur(ny, w, h, 2);
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += Math.abs(snx[i]) + Math.abs(sny[i]);
+  return sum / n;
+}
+
+/** Gain K qui donne à la profondeur la même pente moyenne que la luminance (dichotomie). */
+function matchGain(depth, lum, w, h) {
+  const target = normalSpread(lum, w, h, 6);
+  let lo = 0.5;
+  let hi = 400;
+  for (let it = 0; it < 10; it++) {
+    const mid = Math.sqrt(lo * hi);
+    if (normalSpread(depth, w, h, mid) < target) lo = mid;
+    else hi = mid;
+  }
+  return Math.sqrt(lo * hi);
+}
+
 function analyze(imageData, depth = null) {
   const { width: w, height: h, data } = imageData;
   const n = w * h;
@@ -194,7 +232,9 @@ function analyze(imageData, depth = null) {
   const nx = new Float32Array(n);
   const ny = new Float32Array(n);
   const nz = new Float32Array(n).fill(1);
-  const K = 6;
+  // Profondeur IA : pentes très faibles, donc relief quasi plat. On la ramène à l'amplitude
+  // moyenne de la luminance avant de calculer les normales.
+  const K = depth ? matchGain(depth, lum, w, h) : 6;
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
@@ -899,6 +939,7 @@ export default function DeepBrush() {
       sc.plane = det;
       sc.guidePlane = true;
       setPlaneInfo({ ok: true, tilt: det.tiltDeg, manual: true });
+      refitDecal(); // le texte suit le nouveau plan
     } else {
       setPlaneInfo({ ok: false, error: det.reason });
     }
@@ -936,6 +977,7 @@ export default function DeepBrush() {
       sc.ny = fresh.ny;
       sc.nz = fresh.nz;
       sc.depthOn = true;
+      refitDecal(); // le texte reste calé sur le plan après la nouvelle carte
       setMessage('Profondeur IA appliquée : les plis suivent la géométrie.');
       scheduleRender();
     } catch (e) {
