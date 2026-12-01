@@ -209,6 +209,59 @@ function linePasses(L, v) {
  * Détecte le plan dominant d'une image RGBA.
  * Retourne { ok: true, H, Hinv, tiltDeg, families, gridStep } ou { ok: false, reason }.
  */
+/**
+ * Points de fuite candidats à partir de l'orientation des gradients (pas des segments) :
+ * pour chaque direction dominante, moindres carrés sur les pixels de contour dans ±12°.
+ * Robuste sur les joints courts et nombreux (brique) où la détection de segments échoue.
+ */
+function gradientVanishing(lum, w, h) {
+  const n = w * h;
+  const gxA = new Float32Array(n);
+  const gyA = new Float32Array(n);
+  const mags = new Float32Array(n);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const gx = -lum[i - w - 1] + lum[i - w + 1] - 2 * lum[i - 1] + 2 * lum[i + 1] - lum[i + w - 1] + lum[i + w + 1];
+      const gy = -lum[i - w - 1] - 2 * lum[i - w] - lum[i - w + 1] + lum[i + w - 1] + 2 * lum[i + w] + lum[i + w + 1];
+      gxA[i] = gx;
+      gyA[i] = gy;
+      mags[i] = Math.hypot(gx, gy);
+    }
+  }
+  const sorted = Float32Array.from(mags).sort();
+  const thr = sorted[Math.floor(n * 0.97)] || 0;
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    if (mags[i] <= thr || mags[i] === 0) continue;
+    const nxv = gxA[i] / mags[i];
+    const nyv = gyA[i] / mags[i];
+    pts.push([i % w, Math.floor(i / w), nxv, nyv, ((Math.atan2(nyv, nxv) * 180) / Math.PI + 180) % 180]);
+  }
+  const hist = new Array(36).fill(0);
+  for (const p of pts) hist[Math.min(35, Math.floor(p[4] / 5))]++;
+  const order = hist.map((c, k) => [c, k]).sort((a, b) => b[0] - a[0]).slice(0, 3);
+  const out = [];
+  for (const [, k] of order) {
+    const c = k * 5 + 2.5;
+    let a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0, cnt = 0;
+    for (const p of pts) {
+      const dd = Math.abs((((p[4] - c) + 90) % 180) - 90);
+      if (dd > 12) continue;
+      const d = p[0] * p[2] + p[1] * p[3];
+      a11 += p[2] * p[2]; a12 += p[2] * p[3]; a22 += p[3] * p[3];
+      b1 += p[2] * d; b2 += p[3] * d;
+      cnt++;
+    }
+    const det = a11 * a22 - a12 * a12;
+    if (cnt < 50 || Math.abs(det) < 1e-9) continue;
+    const x = (b1 * a22 - b2 * a12) / det;
+    const y = (a11 * b2 - a12 * b1) / det;
+    if (Number.isFinite(x) && Number.isFinite(y)) out.push({ x, y, score: cnt, support: cnt });
+  }
+  return out;
+}
+
 export function detectPlane(data, w, h) {
   const n = w * h;
   const lum = new Float32Array(n);
@@ -382,8 +435,15 @@ export function detectPlane(data, w, h) {
   }
   // Points de fuite candidats (pixels), même si aucun plan complet n'est retenu :
   // ils servent de point de départ à la poignée « Point de fuite ».
-  const vpCandidates = top.slice(0, 3).map((vp) => ({ x: vp.v[0] / vp.v[2], y: vp.v[1] / vp.v[2], score: vp.score }))
-    .filter((c) => Number.isFinite(c.x) && Number.isFinite(c.y) && Math.abs(c.x) < 4 * w && Math.abs(c.y) < 4 * h);
+  // Support = longueur des segments qui passent près du point (et non seulement de sa famille).
+  const support = (x, y) => cands.reduce((acc, L) => (Math.abs(L.nx * x + L.ny * y - L.d) < 8 ? acc + L.cnt : acc), 0);
+  const gradCands = gradientVanishing(lum, w, h);
+  const vpCandidates = [...gradCands, ...top
+    .map((vp) => ({ x: vp.v[0] / vp.v[2], y: vp.v[1] / vp.v[2], score: vp.score }))
+    .filter((c) => Number.isFinite(c.x) && Number.isFinite(c.y) && Math.abs(c.x) < 4 * w && Math.abs(c.y) < 4 * h)
+    .map((c) => ({ ...c, support: support(c.x, c.y) }))];
+  vpCandidates.sort((p, q) => q.support - p.support);
+  vpCandidates.length = Math.min(vpCandidates.length, 3);
   if (!best) return { ok: false, vpCandidates, reason: 'Pas de plan cohérent dans cette image : placez le motif à la main.' };
 
   const dA = best.dA;
