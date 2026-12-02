@@ -213,6 +213,12 @@ export function detectPlaneAuto(data, w, h, opts = {}) {
   if (!f1 || f1.sup.length < 4) return { ok: false, reason: 'Aucune famille de joints assez nette.' };
   const cx = w / 2; const cy = h / 2;
   const vH = f1.p;
+  // Fiabilité : trop peu de joints, ou point de fuite si lointain qu'il ne définit plus rien.
+  const far = Math.hypot(vH[0] - cx, vH[1] - cy) / Math.max(w, h);
+  if (segs.length < 50 || far > 6) {
+    return { ok: false, unreliable: true, vH, nSeg: segs.length, nSup: f1.sup.length,
+      reason: 'Détection peu fiable (peu de joints nets, ou mur quasi de face). Placez le point de fuite à la main, ou laissez le mur à plat.' };
+  }
   const f = opts.focal > 0 ? opts.focal : Math.max(w, h);
   const Ki = [1 / f, 0, -cx / f, 0, 1 / f, -cy / f, 0, 0, 1];
   const v = [Ki[0] * vH[0] + Ki[1] * vH[1] + Ki[2], Ki[3] * vH[0] + Ki[4] * vH[1] + Ki[5], Ki[6] * vH[0] + Ki[7] * vH[1] + Ki[8]];
