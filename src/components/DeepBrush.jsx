@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { applyH, detectPlane, jacobianAt, planeCorners, planeFromGuides, planeFromTwoVanishing, planeFromVanishing, planeGridLines } from '../lib/plane.js';
+import { applyH, jacobianAt, planeCorners, planeFromGuides, planeFromTwoVanishing, planeFromVanishing, planeGridLines } from '../lib/plane.js';
+import { detectPlaneAuto, focalPx, readFocal35 } from '../lib/autoplane.js';
 
 // Mode « Deep Brush » : peinture, motifs, lumière, texte et images plaqués selon le relief.
 // Tout est calculé dans le navigateur (Canvas 2D), sans API ni modèle externe.
@@ -899,8 +900,28 @@ export default function DeepBrush() {
     scheduleRender();
   }, [view, holdOriginal, keep, relief, decalColor, decalOpacity, fold, tool, showGrid, ready, scheduleRender]);
 
+  /** Détection automatique du plan : point de fuite horizontal, focale si elle est connue. */
+  const runAutoPlane = (sc) => {
+    const auto = detectPlaneAuto(sc.base, sc.w, sc.h, { focal: sc.focal || 0 });
+    if (auto.ok) {
+      sc.autoPlane = auto.plane;
+      sc.plane = auto.plane;
+      sc.guidePlane = false;
+      sc.vp = { x: auto.vH[0], y: auto.vH[1] };
+      sc.vpV = null;
+      setPlaneInfo({ ok: true, tilt: auto.plane.tiltDeg, weak: !sc.focal });
+      setMessage(sc.focal ? '' : 'Focale inconnue (pas d’EXIF) : inclinaison approximative. Ajustez le point de fuite si besoin.');
+    } else {
+      sc.autoPlane = null;
+      sc.plane = null;
+      sc.vp = null;
+      setPlaneInfo({ ok: false, error: auto.reason });
+    }
+    scheduleRender();
+  };
+
   /** Charge une photo comme nouvelle scène. */
-  const loadSource = useCallback((src) => {
+  const loadSource = useCallback((src, f35 = null) => {
     const sw = src.naturalWidth || src.width;
     const sh = src.naturalHeight || src.height;
     const scale = Math.min(1, MAX_SIDE / Math.max(sw, sh));
@@ -914,14 +935,11 @@ export default function DeepBrush() {
     const scene = analyze(tctx.getImageData(0, 0, w, h));
     scene.srcCanvas = tmp;
     scene.depthOn = false;
-    // Détection automatique du plan dès l'ouverture de la photo.
-    const det = detectPlane(scene.base, w, h);
-    scene.autoPlane = det.ok ? det : null;
-    scene.plane = scene.autoPlane;
+    scene.focal = f35 ? focalPx(f35, w, h) : null;
     scene.guides = { h: [], v: [] };
-    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg, weak: !!det.weak } : { ok: false, error: det.reason });
     sceneRef.current = scene;
-    suggestVp(scene, det);
+    // Détection automatique du plan dès l'ouverture de la photo.
+    runAutoPlane(scene);
     decalRef.current = null;
     setHasDecal(false);
     undoRef.current = [];
@@ -934,7 +952,9 @@ export default function DeepBrush() {
   }, []);
 
   const openPhoto = (file) => {
-    readImage(file).then(loadSource).catch((err) => setMessage(err.message));
+    Promise.all([readImage(file), file.arrayBuffer().then(readFocal35).catch(() => null)])
+      .then(([img, f35]) => loadSource(img, f35))
+      .catch((err) => setMessage(err.message));
   };
 
   /** Pose un motif (texte ou image) : garde les coins existants s'il y en a déjà un. */
@@ -1004,12 +1024,7 @@ export default function DeepBrush() {
   const detectNow = () => {
     const sc = sceneRef.current;
     if (!sc) return;
-    const det = detectPlane(sc.base, sc.w, sc.h);
-    sc.autoPlane = det.ok ? det : null;
-    if (!hasGuidePlane(sc)) sc.plane = sc.autoPlane;
-    setPlaneInfo(det.ok ? { ok: true, tilt: det.tiltDeg, weak: !!det.weak } : { ok: false, error: det.reason });
-    if (!det.ok) suggestVp(sc, det);
-    scheduleRender();
+    if (!hasGuidePlane(sc)) runAutoPlane(sc);
   };
 
   /** Recalcule le plan à partir des lignes tracées à la main, dès qu'il y en a assez. */
@@ -1045,10 +1060,10 @@ export default function DeepBrush() {
   /** Plan recalculé à partir du point de fuite placé à la main. */
   const updateVp = (sc) => {
     if (!sc.vp) return;
-    let det = sc.vpV ? planeFromTwoVanishing(sc.vp, sc.vpV, sc.w, sc.h) : null;
+    let det = sc.vpV ? planeFromTwoVanishing(sc.vp, sc.vpV, sc.w, sc.h, sc.focal || 0) : null;
     if (!det || !det.ok) {
       if (sc.vpV) setMessage('Point vertical ignoré : il est trop proche du point horizontal. Placez-le loin de la photo (en haut ou en bas).');
-      det = planeFromVanishing(sc.vp, sc.w, sc.h);
+      det = planeFromVanishing(sc.vp, sc.w, sc.h, sc.focal || 0);
     }
     if (det.ok) {
       sc.plane = det;

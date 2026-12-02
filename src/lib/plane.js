@@ -465,10 +465,10 @@ export function detectPlane(data, w, h) {
  * Plan à partir de deux directions 3D du mur (dA, dB) et de l'axe horizontal dH.
  * Retourne l'homographie qui ramène le mur de face, ou un échec.
  */
-export function planeFromDirs(dA, dB, dH, w, h, famA = [], famB = []) {
+export function planeFromDirs(dA, dB, dH, w, h, famA = [], famB = [], fOpt = 0) {
   const cx = w / 2;
   const cy = h / 2;
-  const f = Math.max(w, h);
+  const f = fOpt > 0 ? fOpt : Math.max(w, h);
   const K = [f, 0, cx, 0, f, cy, 0, 0, 1];
   const Ki = [1 / f, 0, -cx / f, 0, 1 / f, -cy / f, 0, 0, 1];
   const cr = cross3(dA, dB);
@@ -562,24 +562,24 @@ function vanishingFromSegments(segs) {
  * Plan à partir d'un point de fuite (vp, en pixels de l'image) : c'est la direction
  * horizontale du mur. Hypothèse : appareil à l'horizontale, verticales restées verticales.
  */
-export function planeFromVanishing(vp, w, h) {
-  const f = Math.max(w, h);
+export function planeFromVanishing(vp, w, h, fOpt = 0) {
+  const f = fOpt > 0 ? fOpt : Math.max(w, h);
   const Ki = [1 / f, 0, -(w / 2) / f, 0, 1 / f, -(h / 2) / f, 0, 0, 1];
   const dH = norm3(mulMV(Ki, [vp.x, vp.y, 1]));
   const dV = [0, 1, 0];
-  return planeFromDirs(dH, dV, dH, w, h, [], []);
+  return planeFromDirs(dH, dV, dH, w, h, [], [], fOpt);
 }
 
 /**
  * Plan à partir de deux points de fuite placés à la main : vH (joints horizontaux) et
  * vV (joints verticaux, souvent très loin de l'image). Aucune hypothèse sur l'inclinaison.
  */
-export function planeFromTwoVanishing(vH, vV, w, h) {
-  const f = Math.max(w, h);
+export function planeFromTwoVanishing(vH, vV, w, h, fOpt = 0) {
+  const f = fOpt > 0 ? fOpt : Math.max(w, h);
   const Ki = [1 / f, 0, -(w / 2) / f, 0, 1 / f, -(h / 2) / f, 0, 0, 1];
   const dH = norm3(mulMV(Ki, [vH.x, vH.y, 1]));
   const dV = norm3(mulMV(Ki, [vV.x, vV.y, 1]));
-  return planeFromDirs(dH, dV, dH, w, h, [], []);
+  return planeFromDirs(dH, dV, dH, w, h, [], [], fOpt);
 }
 
 /**
