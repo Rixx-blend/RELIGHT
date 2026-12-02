@@ -10,11 +10,20 @@ const TEX_MAX = 1024; // taille max des textures plaquées
 
 const BRUSH_TOOLS = new Set(['paint', 'warp', 'light', 'maskbrush', 'erase']);
 
-/** Distance dans le plan du mur (normalisée à aire constante) pour un décalage image (dx, dy). */
-function brushMetric(J, dx, dy) {
+/**
+ * Échelle de référence du plan : racine de l'aire d'un pixel au centre de la photo.
+ * Le pinceau garde sa taille sur le mur : là où le mur s'éloigne, l'empreinte à l'écran rétrécit.
+ */
+function planeRefScale(plane, w, h) {
+  const J = jacobianAt(plane.H, w / 2, h / 2);
+  return Math.sqrt(Math.abs(J.det)) || 1;
+}
+
+/** Distance dans le plan du mur, en unités de référence, pour un décalage image (dx, dy). */
+function brushMetric(J, dx, dy, sRef) {
   const pu = J.a * dx + J.b * dy;
   const pv = J.c * dx + J.d * dy;
-  return Math.hypot(pu, pv) / Math.sqrt(Math.abs(J.det));
+  return Math.hypot(pu, pv) / sRef;
 }
 
 const TOOLS = [
@@ -1197,13 +1206,14 @@ export default function DeepBrush() {
     const stamp = strokeRef.current;
     // Sur un plan détecté, le tampon est déformé par la perspective locale du mur.
     const J = sc.plane ? jacobianAt(sc.plane.H, x, y) : null;
-    const ws = J && Math.abs(J.det) > 1e-12 ? r * Math.sqrt(Math.abs(J.det)) : r;
+    const sRef = sc.plane ? planeRefScale(sc.plane, sc.w, sc.h) : 1;
+    const ws = J && Math.abs(J.det) > 1e-12 ? r * sRef : r;
 
     for (let py = y0; py <= y1; py++) {
       for (let px = x0; px <= x1; px++) {
         const dx = px - x;
         const dy = py - y;
-        const d = J ? brushMetric(J, dx, dy) : Math.sqrt(dx * dx + dy * dy);
+        const d = J ? brushMetric(J, dx, dy, sRef) : Math.sqrt(dx * dx + dy * dy);
         if (d > r) continue;
         const idx = py * sc.w + px;
 
@@ -1352,7 +1362,8 @@ export default function DeepBrush() {
     const r = s.size / 2;
     const J = sc.plane ? jacobianAt(sc.plane.H, hv.x, hv.y) : null;
     const planar = J && Math.abs(J.det) > 1e-12;
-    const R = planar ? r * Math.sqrt(Math.abs(J.det)) : r;
+    // Taille constante sur le mur : le rayon du plan ne dépend pas de la position dans l'image.
+    const R = planar ? r * planeRefScale(sc.plane, sc.w, sc.h) : r;
     const pts = [];
     for (let k = 0; k <= 48; k++) {
       const t = (k / 48) * Math.PI * 2;
