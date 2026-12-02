@@ -32,7 +32,7 @@ const TOOLS = [
   { id: 'light', label: 'Lumière', hint: 'La lumière n’éclaire que les faces tournées vers elle.' },
   { id: 'guide', label: 'Lignes de fuite', hint: 'Glissez une ligne sur une arête du mur (joint, toit, bord). Deux lignes minimum par famille.' },
   { id: 'vp', label: 'Point de fuite', hint: 'Glissez le point de fuite là où les joints horizontaux convergent. Le plan se recalcule.' },
-  { id: 'vpv', label: 'Point de fuite vertical', hint: 'Glissez-le là où les joints verticaux convergent (souvent loin de la photo). Corrige l’inclinaison de l’appareil.' },
+  { id: 'vpv', label: 'Point de fuite vertical', hint: 'Glissez-le là où les joints verticaux convergent : souvent très loin de la photo, en haut ou en bas, jamais près du point horizontal.' },
   { id: 'decal', label: 'Texte / image', hint: 'Glissez les coins pour suivre la perspective. Glissez à l’intérieur pour déplacer.' },
   { id: 'maskbrush', label: 'Pinceau de masque', hint: 'Peignez les zones à protéger (ciel, fenêtre). Mode « Retirer » pour lever une protection.' },
   { id: 'exclude', label: 'Premier plan (couleur)', hint: 'Cliquez un sujet d’une couleur proche pour le protéger (Maj + clic : retirer).' },
@@ -404,8 +404,11 @@ function setupDecal(d, sc) {
     const w = Math.abs(wu) > 1e-6 ? Math.abs(wu) : Math.abs(hv) / aspect;
     const hh = w * aspect;
     if (isFinite(w) && isFinite(hh) && w > 1e-6) {
-      d.corners = [[cu - w / 2, cv - hh / 2], [cu + w / 2, cv - hh / 2], [cu + w / 2, cv + hh / 2], [cu - w / 2, cv + hh / 2]]
+      const cand = [[cu - w / 2, cv - hh / 2], [cu + w / 2, cv - hh / 2], [cu + w / 2, cv + hh / 2], [cu - w / 2, cv + hh / 2]]
         .map(([u, v]) => applyH(sc.plane.Hinv, u, v));
+      // Plan trop extrême : on garde les coins de l'utilisateur plutôt qu'un rectangle démesuré.
+      const sane = cand.every(([x, y]) => isFinite(x) && isFinite(y) && x > -sc.w && x < 2 * sc.w && y > -sc.h && y < 2 * sc.h);
+      if (sane) d.corners = cand;
     }
   }
   const H = squareToQuad(d.corners);
@@ -1042,9 +1045,11 @@ export default function DeepBrush() {
   /** Plan recalculé à partir du point de fuite placé à la main. */
   const updateVp = (sc) => {
     if (!sc.vp) return;
-    const det = sc.vpV
-      ? planeFromTwoVanishing(sc.vp, sc.vpV, sc.w, sc.h)
-      : planeFromVanishing(sc.vp, sc.w, sc.h);
+    let det = sc.vpV ? planeFromTwoVanishing(sc.vp, sc.vpV, sc.w, sc.h) : null;
+    if (!det || !det.ok) {
+      if (sc.vpV) setMessage('Point vertical ignoré : il est trop proche du point horizontal. Placez-le loin de la photo (en haut ou en bas).');
+      det = planeFromVanishing(sc.vp, sc.w, sc.h);
+    }
     if (det.ok) {
       sc.plane = det;
       sc.guidePlane = true;
