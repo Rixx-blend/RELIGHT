@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { detectPlane, jacobianAt, planeCorners, planeFromGuides, planeFromTwoVanishing, planeFromVanishing, planeGridLines } from '../lib/plane.js';
+import { applyH, detectPlane, jacobianAt, planeCorners, planeFromGuides, planeFromTwoVanishing, planeFromVanishing, planeGridLines } from '../lib/plane.js';
 
 // Mode « Deep Brush » : peinture, motifs, lumière, texte et images plaqués selon le relief.
 // Tout est calculé dans le navigateur (Canvas 2D), sans API ni modèle externe.
@@ -392,6 +392,22 @@ function pointInQuad(q, x, y) {
 
 /** Recalcule la matrice inverse et la boîte englobante d'un motif plaqué. */
 function setupDecal(d, sc) {
+  // Avec un plan, le motif est un rectangle du mur (redressé par la perspective) : les coins
+  // déplacés à la souris sont ramenés sur ce rectangle, pour que le texte suive les joints.
+  if (sc.plane) {
+    const uv = d.corners.map(([x, y]) => applyH(sc.plane.H, x, y));
+    const cu = uv.reduce((s, p) => s + p[0], 0) / 4;
+    const cv = uv.reduce((s, p) => s + p[1], 0) / 4;
+    const wu = ((uv[1][0] - uv[0][0]) + (uv[2][0] - uv[3][0])) / 2;
+    const hv = ((uv[3][1] - uv[0][1]) + (uv[2][1] - uv[1][1])) / 2;
+    const aspect = d.tex.h / d.tex.w;
+    const w = Math.abs(wu) > 1e-6 ? Math.abs(wu) : Math.abs(hv) / aspect;
+    const hh = w * aspect;
+    if (isFinite(w) && isFinite(hh) && w > 1e-6) {
+      d.corners = [[cu - w / 2, cv - hh / 2], [cu + w / 2, cv - hh / 2], [cu + w / 2, cv + hh / 2], [cu - w / 2, cv + hh / 2]]
+        .map(([u, v]) => applyH(sc.plane.Hinv, u, v));
+    }
+  }
   const H = squareToQuad(d.corners);
   d.inv = H ? invert3(H) : null;
   const xs = d.corners.map((c) => c[0]);
