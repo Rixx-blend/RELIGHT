@@ -571,6 +571,18 @@ export function planeFromVanishing(vp, w, h) {
 }
 
 /**
+ * Plan à partir de deux points de fuite placés à la main : vH (joints horizontaux) et
+ * vV (joints verticaux, souvent très loin de l'image). Aucune hypothèse sur l'inclinaison.
+ */
+export function planeFromTwoVanishing(vH, vV, w, h) {
+  const f = Math.max(w, h);
+  const Ki = [1 / f, 0, -(w / 2) / f, 0, 1 / f, -(h / 2) / f, 0, 0, 1];
+  const dH = norm3(mulMV(Ki, [vH.x, vH.y, 1]));
+  const dV = norm3(mulMV(Ki, [vV.x, vV.y, 1]));
+  return planeFromDirs(dH, dV, dH, w, h, [], []);
+}
+
+/**
  * Plan tracé à la main : segments horizontaux (hSegs) et verticaux (vSegs) du mur.
  * Chaque famille doit avoir au moins 2 segments, non parallèles entre elles.
  */

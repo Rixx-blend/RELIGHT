@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { detectPlane, jacobianAt, planeCorners, planeFromGuides, planeFromVanishing, planeGridLines } from '../lib/plane.js';
+import { detectPlane, jacobianAt, planeCorners, planeFromGuides, planeFromTwoVanishing, planeFromVanishing, planeGridLines } from '../lib/plane.js';
 
 // Mode « Deep Brush » : peinture, motifs, lumière, texte et images plaqués selon le relief.
 // Tout est calculé dans le navigateur (Canvas 2D), sans API ni modèle externe.
@@ -23,6 +23,7 @@ const TOOLS = [
   { id: 'light', label: 'Lumière', hint: 'La lumière n’éclaire que les faces tournées vers elle.' },
   { id: 'guide', label: 'Lignes de fuite', hint: 'Glissez une ligne sur une arête du mur (joint, toit, bord). Deux lignes minimum par famille.' },
   { id: 'vp', label: 'Point de fuite', hint: 'Glissez le point de fuite là où les joints horizontaux convergent. Le plan se recalcule.' },
+  { id: 'vpv', label: 'Point de fuite vertical', hint: 'Glissez-le là où les joints verticaux convergent (souvent loin de la photo). Corrige l’inclinaison de l’appareil.' },
   { id: 'decal', label: 'Texte / image', hint: 'Glissez les coins pour suivre la perspective. Glissez à l’intérieur pour déplacer.' },
   { id: 'maskbrush', label: 'Pinceau de masque', hint: 'Peignez les zones à protéger (ciel, fenêtre). Mode « Retirer » pour lever une protection.' },
   { id: 'exclude', label: 'Premier plan (couleur)', hint: 'Cliquez un sujet d’une couleur proche pour le protéger (Maj + clic : retirer).' },
@@ -680,6 +681,22 @@ function drawVp(ctx, sc) {
   ctx.restore();
 }
 
+/** Point de fuite vertical : marqueur losange, pour le distinguer du point horizontal. */
+function drawVpV(ctx, sc) {
+  const { x, y } = sc.vpV;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(96,165,250,0.95)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 12);
+  ctx.lineTo(x + 12, y);
+  ctx.lineTo(x, y + 12);
+  ctx.lineTo(x - 12, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawGuides(ctx, sc, canvas, temp) {
   const g = sc.guides;
   if (!g) return;
@@ -805,6 +822,7 @@ export default function DeepBrush() {
   const [guideFamily, setGuideFamily] = useState('h'); // 'h' horizontale, 'v' verticale
   const guideDragRef = useRef(null);
   const vpDragRef = useRef(false);
+  const vpvDragRef = useRef(false);
   const hoverRef = useRef(null); // position du curseur sur la scène, pour le contour du pinceau
   const overlayRef = useRef(null);
   // Débogage (lecture seule) : coins du motif et point de fuite, pour les tests.
@@ -812,6 +830,7 @@ export default function DeepBrush() {
     window.__deepBrush = {
       decal: () => (decalRef.current ? decalRef.current.corners : null),
       vp: () => sceneRef.current?.vp ?? null,
+      vpV: () => sceneRef.current?.vpV ?? null,
       tilt: () => sceneRef.current?.plane?.tiltDeg ?? null,
     };
   });
@@ -839,6 +858,7 @@ export default function DeepBrush() {
     if (s.showGrid && sc.plane && (!sc.plane.weak || sc.guidePlane) && v === 'result') drawPlaneOverlay(ctx, sc, canvas);
     if (v === 'result') drawGuides(ctx, sc, canvas, guideDragRef.current);
     if (v === 'result' && sc.vp) drawVp(ctx, sc);
+    if (v === 'result' && sc.vpV) drawVpV(ctx, sc);
     if (d && s.tool === 'decal' && v === 'result') drawDecalOverlay(ctx, d, canvas);
   }, []);
 
@@ -996,7 +1016,10 @@ export default function DeepBrush() {
 
   /** Plan recalculé à partir du point de fuite placé à la main. */
   const updateVp = (sc) => {
-    const det = planeFromVanishing(sc.vp, sc.w, sc.h);
+    if (!sc.vp) return;
+    const det = sc.vpV
+      ? planeFromTwoVanishing(sc.vp, sc.vpV, sc.w, sc.h)
+      : planeFromVanishing(sc.vp, sc.w, sc.h);
     if (det.ok) {
       sc.plane = det;
       sc.guidePlane = true;
@@ -1011,6 +1034,7 @@ export default function DeepBrush() {
     const sc = sceneRef.current;
     if (!sc) return;
     sc.vp = null;
+    sc.vpV = null;
     sc.guides = { h: [], v: [] };
     sc.guidePlane = false;
     sc.plane = sc.autoPlane;
@@ -1256,6 +1280,19 @@ export default function DeepBrush() {
       return;
     }
 
+    if (tool === 'vpv') {
+      if (!sc.vp) {
+        setMessage('Placez d’abord le point de fuite horizontal.');
+        return;
+      }
+      sc.vpV = { x, y };
+      vpvDragRef.current = true;
+      canvas.setPointerCapture(e.pointerId);
+      updateVp(sc);
+      scheduleRender();
+      return;
+    }
+
     if (tool === 'guide') {
       guideDragRef.current = { x1: x, y1: y, x2: x, y2: y, family: settingsRef.current.guideFamily };
       canvas.setPointerCapture(e.pointerId);
@@ -1337,7 +1374,7 @@ export default function DeepBrush() {
   };
 
   const onPointerMove = (e) => {
-    if (!vpDragRef.current && !guideDragRef.current && !decalDragRef.current && !drawingRef.current) {
+    if (!vpDragRef.current && !vpvDragRef.current && !guideDragRef.current && !decalDragRef.current && !drawingRef.current) {
       hoverRef.current = toScene(e);
       drawBrushRing();
     }
@@ -1346,6 +1383,15 @@ export default function DeepBrush() {
       if (!sc) return;
       const { x, y } = toScene(e);
       sc.vp = { x, y };
+      updateVp(sc);
+      scheduleRender();
+      return;
+    }
+    if (vpvDragRef.current) {
+      const sc = sceneRef.current;
+      if (!sc) return;
+      const { x, y } = toScene(e);
+      sc.vpV = { x, y };
       updateVp(sc);
       scheduleRender();
       return;
@@ -1381,6 +1427,7 @@ export default function DeepBrush() {
 
   const endStroke = () => {
     vpDragRef.current = false;
+    vpvDragRef.current = false;
     const sc = sceneRef.current;
     const gd = guideDragRef.current;
     if (gd && sc) {
